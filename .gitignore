@@ -3,3 +3,4 @@ build*/
 *.a
 *.log
 compile_commands.json
+!tests/expected/*.log

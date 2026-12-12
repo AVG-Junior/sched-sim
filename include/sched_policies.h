@@ -15,6 +15,15 @@ extern "C" {
 /* FIFO by readiness; each task goes to the next idle core, rotating. */
 extern const Policy sched_policy_rr;
 
+/* Dynamic EFT: tasks by Dag.rank_u (descending), each to the idle core with
+ * the smallest EFT (ties: smaller id). Requires Dag.rank_u (else
+ * SCHED_ERR_VALUE). Only idle cores are considered. */
+extern const Policy sched_policy_eft;
+
+/* Table-driven execution (see StaticSchedule). Used automatically when
+ * Config.table is set; do not combine with a different policy. */
+extern const Policy sched_policy_table;
+
 #ifdef __cplusplus
 }
 #endif

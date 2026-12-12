@@ -180,8 +180,11 @@ static void test_bad_arguments(void)
     cfg.sigma = NAN;
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
     cfg.sigma = 0.0;
-    cfg.table = (const StaticSchedule *)&d; /* never dereferenced */
-    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_UNIMPL);
+    int off[3] = {0, 3, 5};
+    int seq[5] = {0, 1, 3, 2, 4};
+    StaticSchedule tbl = {5, 2, off, seq};
+    cfg.table = &tbl; /* table mode must not be combined with another policy */
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
     cfg.table = NULL;
 
     int bad_succ[5] = {1, 2, 3, 9, 4}; /* out-of-range successor */
