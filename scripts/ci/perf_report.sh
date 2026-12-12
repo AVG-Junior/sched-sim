@@ -14,5 +14,5 @@ if [ ! -x "$bench" ]; then
 fi
 
 runs=5
-for i in $(seq "$runs"); do "$bench"; done | sort -n | sed -n "$(((runs + 1) / 2))p" |
+for _ in $(seq "$runs"); do "$bench"; done | sort -n | sed -n "$(((runs + 1) / 2))p" |
     sed 's/^/median sched_time_us: /' | tee -a "$summary"

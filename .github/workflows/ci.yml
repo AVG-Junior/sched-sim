@@ -14,7 +14,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only PR runs are superseded; every push to main runs to completion.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   format-lint:
@@ -31,8 +32,25 @@ jobs:
           git ls-files '*.c' '*.h' | xargs clang-format-18 --dry-run -Werror
       - name: clang-tidy
         run: |
-          cmake -B build-tidy -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug
+          cmake -B build-tidy -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug \
+            -DSCHED_CHECKS=ON -DSCHED_STATS=ON
           git ls-files 'src/*.c' 'tests/*.c' | xargs clang-tidy-18 -p build-tidy --quiet
+
+  script-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ACTIONLINT_VERSION: 1.7.7
+    steps:
+      - uses: actions/checkout@v5
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck
+      - name: actionlint
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/download-actionlint.bash" \
+            "https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash"
+          bash "$RUNNER_TEMP/download-actionlint.bash" "$ACTIONLINT_VERSION" "$RUNNER_TEMP"
+          "$RUNNER_TEMP/actionlint" -color
 
   build-test:
     name: build-test (${{ matrix.cc }}, ${{ matrix.type }})
@@ -50,11 +68,11 @@ jobs:
           cmake -B build
           -DCMAKE_C_COMPILER=${{ matrix.cc }}
           -DCMAKE_BUILD_TYPE=${{ matrix.type }}
-          -DSCHED_CHECKS=ON
+          -DSCHED_CHECKS=${{ matrix.type == 'Debug' && 'ON' || 'OFF' }}
       - name: Build
         run: cmake --build build -j
       - name: Test
-        run: ctest --test-dir build --output-on-failure --no-tests=error -j
+        run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 60 -j
 
   sanitizers:
     runs-on: ubuntu-24.04
@@ -66,10 +84,10 @@ jobs:
           cmake -B build
           -DCMAKE_C_COMPILER=gcc
           -DCMAKE_BUILD_TYPE=Debug
-          -DSCHED_CHECKS=ON -DSCHED_SANITIZE=ON
+          -DSCHED_CHECKS=ON -DSCHED_STATS=ON -DSCHED_SANITIZE=ON
       - run: cmake --build build -j
       - name: Test
-        run: ctest --test-dir build --output-on-failure --no-tests=error -j
+        run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 60 -j
 
   valgrind:
     runs-on: ubuntu-24.04
@@ -87,6 +105,10 @@ jobs:
   interface-guard:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Job-level permissions replace the workflow-level block, so list both.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -97,7 +119,9 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/ci/check_interface_change.sh
 
   # Non-gating wall-clock report: never part of ci-gate (runner noise).
@@ -114,7 +138,7 @@ jobs:
   # The only required status check. Add new jobs to `needs`.
   ci-gate:
     if: always()
-    needs: [format-lint, build-test, sanitizers, valgrind, interface-guard]
+    needs: [format-lint, script-lint, build-test, sanitizers, valgrind, interface-guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -122,9 +146,10 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "$NEEDS"
-          if echo "$NEEDS" | grep -Eq '"result": "(failure|cancelled|skipped)"'; then
-            echo "ci-gate: FAILED" >&2
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+          if [ -n "$bad" ]; then
+            echo "ci-gate: FAILED — not successful: $bad" >&2
             exit 1
           fi
           echo "ci-gate: all jobs passed"
