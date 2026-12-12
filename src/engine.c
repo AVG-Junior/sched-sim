@@ -1,16 +1,640 @@
-/* engine.c — event engine (module C). Skeleton: main loop not implemented yet. */
+/*
+ * engine.c — discrete-event scheduling engine (module C).
+ *
+ * Loop: pop the earliest TASK_FINISH event, update state, then run the
+ * decision loop (policy picks ready tasks and cores). All storage is
+ * allocated before the main loop; the loop itself never allocates.
+ *
+ * Built with _POSIX_C_SOURCE=200809L (CMakeLists.txt) for clock_gettime.
+ *
+ * Semantics (assumptions pending team decisions, see README):
+ *  - A dispatch reserves the core from the decision time until the task ends.
+ *    Communication only delays the start (start = max(now, DAT)); it does not
+ *    occupy a core.
+ *  - `migrations` counts DAG edges whose endpoints ran on different cores.
+ *  - Decisions run after every single event, as in the plan.
+ */
+#include "heap.h"
 #include "scheduler.h"
+
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef SCHED_CHECKS
+/* Active in every build type (independent of NDEBUG). */
+#define SCHED_CHECK(cond)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            (void)fprintf(stderr, "sched: invariant violated: %s (%s:%d)\n", #cond, __FILE__,      \
+                          __LINE__);                                                               \
+            abort();                                                                               \
+        }                                                                                          \
+    } while (0)
+#else
+#define SCHED_CHECK(cond) ((void)0)
+#endif
+
+enum { TS_WAITING, TS_READY, TS_RUNNING, TS_DONE };
+typedef enum { EV_TASK_FINISH = 0 } EventType;
+
+typedef struct {
+    double time;
+    int type;
+    int task;
+    uint64_t seq;
+} Event;
+
+typedef struct {
+    double prio; /* stored when the task becomes ready */
+    int task;
+} ReadyItem;
+
+typedef struct {
+    int busy;
+    int running; /* task id or -1 */
+    double free_at;
+    double busy_time;
+} Core;
+
+typedef struct {
+    int state;
+    int remaining; /* unfinished predecessors */
+    int core;      /* -1 until dispatched */
+    uint64_t ready_seq;
+    double act_start, act_finish;
+} TaskState;
+
+struct SimState {
+    const Config *cfg;
+    const Dag *dag;
+    int n_cores;
+    int n_idle;
+    int n_done;
+    double now;
+    uint64_t n_dispatched, next_ready_seq, next_event_seq;
+    Core *cores;
+    TaskState *ts;
+    double *pred_bytes;  /* aligned with dag->pred */
+    ReadyItem *deferred; /* scratch for deferred tasks, capacity V */
+    int *batch;          /* tasks dispatched in the current decision, capacity n_cores */
+    int n_batch;
+    Heap events, ready;
+    /* accumulated outputs */
+    double energy;
+    int migrations;
+};
+
+/* ---------- ordering ---------- */
+
+/* Earlier time first; then type, task id, sequence (total order => reproducible). */
+static int event_less(const void *pa, const void *pb)
+{
+    const Event *a = pa;
+    const Event *b = pb;
+    if (a->time < b->time) {
+        return 1;
+    }
+    if (b->time < a->time) {
+        return 0;
+    }
+    if (a->type != b->type) {
+        return a->type < b->type;
+    }
+    if (a->task != b->task) {
+        return a->task < b->task;
+    }
+    return a->seq < b->seq;
+}
+
+/* Higher priority first; equal priority => smaller task id. */
+static int ready_less(const void *pa, const void *pb)
+{
+    const ReadyItem *a = pa;
+    const ReadyItem *b = pb;
+    if (b->prio < a->prio) {
+        return 1;
+    }
+    if (a->prio < b->prio) {
+        return 0;
+    }
+    return a->task < b->task;
+}
+
+/* ---------- read-only accessors (public API) ---------- */
+
+static int core_ok(const SimState *s, int core)
+{
+    return s != NULL && core >= 0 && core < s->n_cores;
+}
+
+static int task_ok(const SimState *s, int task)
+{
+    return s != NULL && task >= 0 && task < s->dag->v;
+}
+
+double sim_now(const SimState *s)
+{
+    return s == NULL ? 0.0 : s->now;
+}
+
+const Dag *sim_dag(const SimState *s)
+{
+    return s == NULL ? NULL : s->dag;
+}
+
+int sim_n_cores(const SimState *s)
+{
+    return s == NULL ? 0 : s->n_cores;
+}
+
+int sim_core_is_perf(const SimState *s, int core)
+{
+    return core_ok(s, core) && core < s->cfg->n_p;
+}
+
+int sim_core_busy(const SimState *s, int core)
+{
+    return core_ok(s, core) ? s->cores[core].busy : 1;
+}
+
+double sim_core_free_at(const SimState *s, int core)
+{
+    return core_ok(s, core) ? s->cores[core].free_at : (double)INFINITY;
+}
+
+int sim_task_core(const SimState *s, int task)
+{
+    return task_ok(s, task) ? s->ts[task].core : -1;
+}
+
+double sim_task_finish(const SimState *s, int task)
+{
+    if (!task_ok(s, task) || s->ts[task].state != TS_DONE) {
+        return (double)INFINITY;
+    }
+    return s->ts[task].act_finish;
+}
+
+uint64_t sim_ready_seq(const SimState *s, int task)
+{
+    return task_ok(s, task) ? s->ts[task].ready_seq : 0;
+}
+
+uint64_t sim_n_dispatched(const SimState *s)
+{
+    return s == NULL ? 0 : s->n_dispatched;
+}
+
+double sim_data_ready(const SimState *s, int task, int core)
+{
+    if (!task_ok(s, task) || !core_ok(s, core)) {
+        return (double)INFINITY;
+    }
+    const Dag *d = s->dag;
+    double dat = 0.0;
+    for (int k = d->pred_off[task]; k < d->pred_off[task + 1]; k++) {
+        const TaskState *p = &s->ts[d->pred[k]];
+        if (p->state != TS_DONE) {
+            return (double)INFINITY;
+        }
+        double t = p->act_finish;
+        if (p->core != core) {
+            t += comm_time(p->core, core, s->pred_bytes[k]);
+        }
+        if (dat < t) {
+            dat = t;
+        }
+    }
+    return dat;
+}
+
+double sim_eft(const SimState *s, int task, int core)
+{
+    if (!task_ok(s, task) || !core_ok(s, core)) {
+        return (double)INFINITY;
+    }
+    double start = s->now;
+    if (start < s->cores[core].free_at) {
+        start = s->cores[core].free_at;
+    }
+    double dat = sim_data_ready(s, task, core);
+    if (start < dat) {
+        start = dat;
+    }
+    return start + est_time(task, core);
+}
+
+/* ---------- setup ---------- */
+
+static int validate(const Config *cfg)
+{
+    const Dag *d = cfg->dag;
+    if (d->v <= 0 || d->e < 0 || cfg->n_p < 0 || cfg->n_e < 0 || cfg->n_p > INT_MAX - cfg->n_e ||
+        cfg->n_p + cfg->n_e == 0) {
+        return SCHED_ERR_ARG;
+    }
+    if (d->succ_off == NULL || d->pred_off == NULL ||
+        (d->e > 0 && (d->succ == NULL || d->pred == NULL))) {
+        return SCHED_ERR_ARG;
+    }
+    if (d->succ_off[0] != 0 || d->pred_off[0] != 0 || d->succ_off[d->v] != d->e ||
+        d->pred_off[d->v] != d->e) {
+        return SCHED_ERR_ARG;
+    }
+    for (int i = 0; i < d->v; i++) {
+        if (d->succ_off[i] > d->succ_off[i + 1] || d->pred_off[i] > d->pred_off[i + 1]) {
+            return SCHED_ERR_ARG;
+        }
+    }
+    for (int k = 0; k < d->e; k++) {
+        if (d->succ[k] < 0 || d->succ[k] >= d->v || d->pred[k] < 0 || d->pred[k] >= d->v) {
+            return SCHED_ERR_ARG;
+        }
+    }
+    if (cfg->policy->priority == NULL || cfg->policy->select_core == NULL) {
+        return SCHED_ERR_ARG;
+    }
+    if (!(cfg->sigma >= 0.0) || !isfinite(cfg->sigma)) {
+        return SCHED_ERR_ARG;
+    }
+    if (cfg->table != NULL) {
+        return SCHED_ERR_UNIMPL; /* table-driven mode: D3 */
+    }
+    return SCHED_OK;
+}
+
+static void *alloc_array(size_t n, size_t size)
+{
+    if (n == 0 || size == 0 || n > SIZE_MAX / size) {
+        return NULL;
+    }
+    return calloc(n, size);
+}
+
+/* Fills pred_bytes[k] = bytes of edge pred[k] -> task, from the succ-side data. */
+static int build_pred_bytes(SimState *s)
+{
+    const Dag *d = s->dag;
+    for (int k = 0; k < d->e; k++) {
+        s->pred_bytes[k] = -1.0;
+    }
+    for (int u = 0; u < d->v; u++) {
+        for (int k = d->succ_off[u]; k < d->succ_off[u + 1]; k++) {
+            int v = d->succ[k];
+            double bytes = d->edge_data != NULL ? d->edge_data[k] : 0.0;
+            if (!(bytes >= 0.0) || !isfinite(bytes)) {
+                return SCHED_ERR_ARG;
+            }
+            int slot = -1;
+            for (int m = d->pred_off[v]; m < d->pred_off[v + 1]; m++) {
+                if (d->pred[m] == u && s->pred_bytes[m] < 0.0) {
+                    slot = m;
+                    break;
+                }
+            }
+            if (slot < 0) {
+                return SCHED_ERR_ARG; /* succ and pred lists disagree */
+            }
+            s->pred_bytes[slot] = bytes;
+        }
+    }
+    return SCHED_OK;
+}
+
+static void sim_destroy(SimState *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    heap_free(&s->events);
+    heap_free(&s->ready);
+    free(s->cores);
+    free(s->ts);
+    free(s->pred_bytes);
+    free(s->deferred);
+    free(s->batch);
+    free(s);
+}
+
+static int sim_create(const Config *cfg, SimState **out)
+{
+    int rc = SCHED_ERR_NOMEM;
+    SimState *s = calloc(1, sizeof *s);
+    *out = NULL;
+    if (s == NULL) {
+        return SCHED_ERR_NOMEM;
+    }
+    s->cfg = cfg;
+    s->dag = cfg->dag;
+    s->n_cores = cfg->n_p + cfg->n_e;
+    s->n_idle = s->n_cores;
+    size_t v = (size_t)cfg->dag->v;
+    size_t e = (size_t)cfg->dag->e;
+    s->cores = alloc_array((size_t)s->n_cores, sizeof *s->cores);
+    s->ts = alloc_array(v, sizeof *s->ts);
+    s->pred_bytes = alloc_array(e > 0 ? e : 1, sizeof *s->pred_bytes);
+    s->deferred = alloc_array(v, sizeof *s->deferred);
+    s->batch = alloc_array((size_t)s->n_cores, sizeof *s->batch);
+    if (s->cores == NULL || s->ts == NULL || s->pred_bytes == NULL || s->deferred == NULL ||
+        s->batch == NULL) {
+        goto fail;
+    }
+    if (heap_init(&s->events, sizeof(Event), v, event_less) != HEAP_OK ||
+        heap_init(&s->ready, sizeof(ReadyItem), v, ready_less) != HEAP_OK) {
+        goto fail;
+    }
+    rc = build_pred_bytes(s);
+    if (rc != SCHED_OK) {
+        goto fail;
+    }
+    for (int i = 0; i < s->n_cores; i++) {
+        s->cores[i].running = -1;
+    }
+    for (int i = 0; i < cfg->dag->v; i++) {
+        s->ts[i].state = TS_WAITING;
+        s->ts[i].core = -1;
+        s->ts[i].remaining = cfg->dag->pred_off[i + 1] - cfg->dag->pred_off[i];
+    }
+    *out = s;
+    return SCHED_OK;
+
+fail:
+    sim_destroy(s);
+    return rc;
+}
+
+/* ---------- main-loop pieces (no dynamic allocation) ---------- */
+
+static int make_ready(SimState *s, int task)
+{
+    TaskState *t = &s->ts[task];
+    t->state = TS_READY;
+    t->ready_seq = s->next_ready_seq++;
+    double prio = s->cfg->policy->priority(s, task, s->cfg->policy->ctx);
+    if (isnan(prio)) {
+        return SCHED_ERR_VALUE;
+    }
+    ReadyItem it = {prio, task};
+    return heap_push(&s->ready, &it) == HEAP_OK ? SCHED_OK : SCHED_ERR_NOMEM;
+}
+
+static int dispatch(SimState *s, int task, int core)
+{
+    TaskState *t = &s->ts[task];
+    SCHED_CHECK(t->state == TS_READY);
+    SCHED_CHECK(!s->cores[core].busy);
+
+    double dat = sim_data_ready(s, task, core);
+    double dur = actual_time(task, core);
+    if (!isfinite(dat) || !isfinite(dur) || dur < 0.0) {
+        return SCHED_ERR_VALUE;
+    }
+    double en = energy(task, core, dur);
+    if (!isfinite(en) || en < 0.0) {
+        return SCHED_ERR_VALUE;
+    }
+    double start = s->now < dat ? dat : s->now;
+    SCHED_CHECK(!(start < s->now));
+    Event ev = {start + dur, EV_TASK_FINISH, task, s->next_event_seq};
+    if (heap_push(&s->events, &ev) != HEAP_OK) {
+        return SCHED_ERR_NOMEM;
+    }
+    s->next_event_seq++;
+
+    const Dag *d = s->dag;
+    for (int k = d->pred_off[task]; k < d->pred_off[task + 1]; k++) {
+        if (s->ts[d->pred[k]].core != core) {
+            s->migrations++;
+        }
+    }
+    t->state = TS_RUNNING;
+    t->core = core;
+    t->act_start = start;
+    t->act_finish = ev.time;
+    Core *c = &s->cores[core];
+    c->busy = 1;
+    c->running = task;
+    c->free_at = ev.time;
+    c->busy_time += dur;
+    s->n_idle--;
+    s->energy += en;
+    s->n_dispatched++;
+    s->batch[s->n_batch++] = task;
+    return SCHED_OK;
+}
+
+/* Plan steps 1-5: pop by priority, ask the policy, dispatch or defer. */
+static int dispatch_by_policy(SimState *s)
+{
+    const Policy *pol = s->cfg->policy;
+    size_t n_def = 0;
+    int rc = SCHED_OK;
+    while (rc == SCHED_OK && s->n_idle > 0 && heap_len(&s->ready) > 0) {
+        ReadyItem it;
+        if (heap_pop(&s->ready, &it) != HEAP_OK) {
+            return SCHED_ERR_VALUE;
+        }
+        int j = pol->select_core(s, it.task, pol->ctx);
+        if (j < -1 || j >= s->n_cores) {
+            rc = SCHED_ERR_VALUE;
+        } else if (j >= 0 && !s->cores[j].busy) {
+            rc = dispatch(s, it.task, j);
+        } else {
+            s->deferred[n_def++] = it;
+        }
+    }
+    for (size_t k = 0; k < n_def; k++) {
+        if (heap_push(&s->ready, &s->deferred[k]) != HEAP_OK && rc == SCHED_OK) {
+            rc = SCHED_ERR_NOMEM;
+        }
+    }
+    return rc;
+}
+
+/* Deadlock guard: nothing runs but tasks are ready (all were deferred). Force the
+ * top task onto the idle core with the smallest EFT (ties: smaller core id). */
+static int force_dispatch(SimState *s)
+{
+    ReadyItem it;
+    if (heap_pop(&s->ready, &it) != HEAP_OK) {
+        return SCHED_ERR_VALUE;
+    }
+    int best = -1;
+    double best_eft = 0.0;
+    for (int j = 0; j < s->n_cores; j++) {
+        if (s->cores[j].busy) {
+            continue;
+        }
+        double eft = sim_eft(s, it.task, j);
+        if (best < 0 || eft < best_eft) {
+            best = j;
+            best_eft = eft;
+        }
+    }
+    SCHED_CHECK(best >= 0);
+    return best < 0 ? SCHED_ERR_VALUE : dispatch(s, it.task, best);
+}
+
+static int decide(SimState *s)
+{
+    for (;;) {
+        int rc = dispatch_by_policy(s);
+        if (rc != SCHED_OK) {
+            return rc;
+        }
+        if (heap_len(&s->events) > 0 || heap_len(&s->ready) == 0) {
+            return SCHED_OK;
+        }
+        rc = force_dispatch(s);
+        if (rc != SCHED_OK) {
+            return rc;
+        }
+    }
+}
+
+static int log_ok(int printed)
+{
+    return printed >= 0 ? SCHED_OK : SCHED_ERR_IO;
+}
+
+static int flush_batch(SimState *s, FILE *log)
+{
+    int rc = SCHED_OK;
+    for (int k = 0; k < s->n_batch && rc == SCHED_OK && log != NULL; k++) {
+        const TaskState *t = &s->ts[s->batch[k]];
+        rc = log_ok(fprintf(log, "t=%.3f DISPATCH task=%d core=%d start=%.3f finish=%.3f\n", s->now,
+                            s->batch[k], t->core, t->act_start, t->act_finish));
+    }
+    s->n_batch = 0;
+    return rc;
+}
+
+static double elapsed_ns(const struct timespec *a, const struct timespec *b)
+{
+    return (double)(b->tv_sec - a->tv_sec) * 1e9 + (double)(b->tv_nsec - a->tv_nsec);
+}
+
+/* Timed decision (excludes log output, which is flushed afterwards). */
+static int decide_and_log(SimState *s, FILE *log, double *sched_ns)
+{
+    struct timespec t0;
+    struct timespec t1;
+    int have_clock = clock_gettime(CLOCK_MONOTONIC, &t0) == 0;
+    int rc = decide(s);
+    if (have_clock && clock_gettime(CLOCK_MONOTONIC, &t1) == 0) {
+        *sched_ns += elapsed_ns(&t0, &t1);
+    }
+    int lrc = flush_batch(s, log);
+    return rc != SCHED_OK ? rc : lrc;
+}
+
+static int handle_finish(SimState *s, const Event *ev, FILE *log)
+{
+    SCHED_CHECK(!(ev->time < s->now));
+    s->now = ev->time;
+    TaskState *t = &s->ts[ev->task];
+    SCHED_CHECK(t->state == TS_RUNNING);
+    int core = t->core;
+    t->state = TS_DONE;
+    s->cores[core].busy = 0;
+    s->cores[core].running = -1;
+    s->n_idle++;
+    s->n_done++;
+
+    int rc = SCHED_OK;
+    if (log != NULL) {
+        rc = log_ok(fprintf(log, "t=%.3f FINISH task=%d core=%d\n", s->now, ev->task, core));
+    }
+    const Policy *pol = s->cfg->policy;
+    if (rc == SCHED_OK && pol->on_finish != NULL) {
+        pol->on_finish(s, ev->task, core, t->act_finish - t->act_start, pol->ctx);
+    }
+    const Dag *d = s->dag;
+    for (int k = d->succ_off[ev->task]; rc == SCHED_OK && k < d->succ_off[ev->task + 1]; k++) {
+        TaskState *c = &s->ts[d->succ[k]];
+        if (--c->remaining == 0) {
+            rc = make_ready(s, d->succ[k]);
+        }
+    }
+    return rc;
+}
+
+/* ---------- entry point ---------- */
+
+static void fill_result(const SimState *s, double sched_ns, Result *out)
+{
+    const Dag *d = s->dag;
+    double makespan = 0.0;
+    int miss = 0;
+    for (int i = 0; i < d->v; i++) {
+        double f = s->ts[i].act_finish;
+        if (makespan < f) {
+            makespan = f;
+        }
+        if (d->deadline != NULL && d->deadline[i] < f) {
+            miss++;
+        }
+    }
+    out->makespan = makespan;
+    out->energy = s->energy;
+    out->sched_time_us = sched_ns / 1e3;
+    out->migrations = s->migrations;
+    out->deadline_miss = miss;
+}
 
 int run(const Config *cfg, Result *out, FILE *event_log)
 {
-    (void)event_log;
     if (cfg == NULL || out == NULL || cfg->dag == NULL || cfg->policy == NULL) {
         return SCHED_ERR_ARG;
     }
+    memset(out, 0, sizeof *out);
+    int rc = validate(cfg);
+    if (rc != SCHED_OK) {
+        return rc;
+    }
+    SimState *s = NULL;
+    rc = sim_create(cfg, &s);
+    if (rc != SCHED_OK) {
+        return rc;
+    }
 
-    /* SCHED_MAIN_LOOP_BEGIN — no malloc/free allowed between these markers
+    double sched_ns = 0.0;
+    for (int i = 0; rc == SCHED_OK && i < cfg->dag->v; i++) {
+        if (s->ts[i].remaining == 0) {
+            rc = make_ready(s, i);
+        }
+    }
+
+    /* SCHED_MAIN_LOOP_BEGIN — no dynamic allocation between these markers
      * (enforced by scripts/ci/check_no_malloc_in_loop.sh). */
+    if (rc == SCHED_OK) {
+        rc = decide_and_log(s, event_log, &sched_ns);
+    }
+    while (rc == SCHED_OK && heap_len(&s->events) > 0) {
+        Event ev;
+        if (heap_pop(&s->events, &ev) != HEAP_OK) {
+            rc = SCHED_ERR_VALUE;
+            break;
+        }
+        rc = handle_finish(s, &ev, event_log);
+        if (rc == SCHED_OK) {
+            rc = decide_and_log(s, event_log, &sched_ns);
+        }
+    }
     /* SCHED_MAIN_LOOP_END */
 
-    return SCHED_ERR_UNIMPL;
+    if (rc == SCHED_OK && s->n_done < cfg->dag->v) {
+        rc = SCHED_ERR_DEADLOCK;
+    }
+    if (rc == SCHED_OK) {
+        SCHED_CHECK(heap_len(&s->ready) == 0 && s->n_idle == s->n_cores);
+        fill_result(s, sched_ns, out);
+    }
+    sim_destroy(s);
+    return rc;
 }

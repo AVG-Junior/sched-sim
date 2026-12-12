@@ -34,9 +34,15 @@ if(SCHED_SANITIZE)
   target_link_options(sched_flags INTERFACE -fsanitize=address,undefined)
 endif()
 
-add_library(schedsim src/engine.c)
+add_library(schedsim src/engine.c src/heap.c src/policy_rr.c)
 target_include_directories(schedsim PUBLIC include)
+target_include_directories(schedsim PRIVATE src)
+target_compile_definitions(schedsim PRIVATE _POSIX_C_SOURCE=200809L) # clock_gettime under strict -std=c11
 target_link_libraries(schedsim PRIVATE sched_flags)
+
+# Placeholder for module B; swap for B's real library when it lands.
+add_library(sched_b_stub STATIC stubs/b_stub.c)
+target_link_libraries(sched_b_stub PUBLIC schedsim PRIVATE sched_flags)
 
 enable_testing()
 add_subdirectory(tests)

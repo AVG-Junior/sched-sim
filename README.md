@@ -27,6 +27,6 @@ Replace each when it lands and add the matching CI job:
 | Test | Waiting on |
 | --- | --- |
 | `regression_heft80` | A's HEFT DAG file, D's HEFT schedule table |
-| `determinism` | engine main loop (add a job comparing -O0 vs -O2 output) |
-| `bounds_check` | engine main loop |
+| `determinism` | same seed bit-identical across -O0/-O2 (needs `eps` noise table from B/D4; basic repeat-run check already in `engine_rr`) |
+| `bounds_check` | random-DAG batch over all policies (needs D3 policies) |
 | op-count gate (`tests/expected/perf_counts.txt`) | engine + `SCHED_STATS` counters |

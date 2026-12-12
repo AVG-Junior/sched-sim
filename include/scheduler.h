@@ -19,7 +19,10 @@ extern "C" {
 #define SCHED_OK 0
 #define SCHED_ERR_ARG (-1)
 #define SCHED_ERR_UNIMPL (-2)
-#define SCHED_ERR_DEADLOCK (-3)
+#define SCHED_ERR_DEADLOCK (-3) /* no runnable task and no event left (e.g. cyclic DAG) */
+#define SCHED_ERR_NOMEM (-4)
+#define SCHED_ERR_VALUE (-5) /* NaN/negative time, out-of-range core from B or a policy */
+#define SCHED_ERR_IO (-6)    /* writing the event log failed */
 
 /* Opaque to policies: read-only view of engine state, defined by engine (C). */
 typedef struct SimState SimState;
@@ -67,6 +70,28 @@ typedef struct {
     double makespan, energy, sched_time_us;
     int migrations, deadline_miss;
 } Result;
+
+/* ---- C provides: read-only view of SimState for policies and B's cost() ----
+ * Cores 0..n_p-1 are P-cores, n_p..n_p+n_e-1 are E-cores. Out-of-range
+ * arguments return the "unavailable" value noted on each function.
+ * A core is busy from dispatch (reservation) until its task finishes;
+ * communication only delays the start time, it never occupies a core. */
+double sim_now(const SimState *s);
+const Dag *sim_dag(const SimState *s);
+int sim_n_cores(const SimState *s);
+int sim_core_is_perf(const SimState *s, int core);    /* 1 = P-core, 0 = E-core/invalid */
+int sim_core_busy(const SimState *s, int core);       /* invalid core => 1 (busy) */
+double sim_core_free_at(const SimState *s, int core); /* invalid core => INFINITY */
+int sim_task_core(const SimState *s, int task);       /* -1 until dispatched */
+double sim_task_finish(const SimState *s, int task);  /* AFT; INFINITY until DONE */
+uint64_t sim_ready_seq(const SimState *s, int task);  /* order in which tasks became ready */
+uint64_t sim_n_dispatched(const SimState *s);         /* tasks dispatched so far */
+/* DAT(i,j) = max over preds p of AFT(p) + comm_time(core(p), j, bytes)*[core(p)!=j];
+ * 0 for entry tasks; INFINITY if some predecessor is not DONE. */
+double sim_data_ready(const SimState *s, int task, int core);
+/* EFT(i,j) = max(now, free_at_j, DAT(i,j)) + est_time(i,j). Equals the HEFT
+ * paper's formula for busy cores; for idle cores `now` replaces a stale free_at. */
+double sim_eft(const SimState *s, int task, int core);
 
 /* Runs one simulation. Returns SCHED_OK or a negative SCHED_ERR_* code. */
 int run(const Config *cfg, Result *out, FILE *event_log);
