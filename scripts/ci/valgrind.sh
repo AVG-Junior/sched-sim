@@ -7,7 +7,9 @@ build="${1:?usage: valgrind.sh <build-dir>}"
 status=0
 count=0
 for exe in "$build"/tests/test_*; do
-    [ -x "$exe" ] && [ -f "$exe" ] || continue
+    if [ ! -f "$exe" ] || [ ! -x "$exe" ]; then
+        continue
+    fi
     count=$((count + 1))
     echo "== valgrind: $exe"
     valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all \

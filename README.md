@@ -14,8 +14,9 @@ Options: `SCHED_SANITIZE=ON` (ASan+UBSan), `SCHED_CHECKS=ON` (invariant asserts)
 
 ## CI (`.github/workflows/ci.yml`)
 
-Required status check: **`ci-gate`**, which aggregates `format-lint`, `build-test`
-(gcc/clang x Debug/Release), `sanitizers`, `valgrind`, `interface-guard`.
+Required status check: **`ci-gate`**, which aggregates `format-lint`, `script-lint`
+(shellcheck + actionlint), `build-test` (gcc/clang; Debug with checks, Release
+without), `sanitizers`, `valgrind`, `interface-guard`.
 No wall-clock threshold gates a PR; `perf-report` runs on `main` only and is
 informational.
 
