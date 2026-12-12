@@ -1,7 +1,18 @@
 add_executable(test_smoke test_smoke.c)
-target_link_libraries(test_smoke PRIVATE schedsim sched_flags)
+target_link_libraries(test_smoke PRIVATE schedsim sched_b_stub sched_flags)
 add_test(NAME smoke COMMAND test_smoke)
 set_tests_properties(smoke PROPERTIES LABELS "unit")
+
+add_executable(test_heap test_heap.c)
+target_include_directories(test_heap PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_heap PRIVATE schedsim sched_flags)
+add_test(NAME heap COMMAND test_heap)
+set_tests_properties(heap PROPERTIES LABELS "unit")
+
+add_executable(test_engine_rr test_engine_rr.c)
+target_link_libraries(test_engine_rr PRIVATE schedsim sched_flags)
+add_test(NAME engine_rr COMMAND test_engine_rr)
+set_tests_properties(engine_rr PROPERTIES LABELS "unit")
 
 # Pending acceptance tests. They exit 77 => reported as "Skipped" (visible in
 # ctest output), never as a silent pass. Replace each with the real test when
