@@ -1,0 +1,7 @@
+# Fill in real GitHub handles, then uncomment. Invalid handles make GitHub flag
+# this file as erroneous, so rules stay commented until handles are known.
+#
+# The public interface is frozen after D1; changes need all four owners.
+# /include/scheduler.h  @A-handle @B-handle @C-handle @D-handle
+# /.github/             @C-handle
+# /scripts/ci/          @C-handle
