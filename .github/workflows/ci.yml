@@ -1,0 +1,128 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-18 clang-tidy-18
+      - name: clang-format
+        run: |
+          git ls-files '*.c' '*.h' | xargs clang-format-18 --dry-run -Werror
+      - name: clang-tidy
+        run: |
+          cmake -B build-tidy -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug
+          git ls-files 'src/*.c' 'tests/*.c' | xargs clang-tidy-18 -p build-tidy --quiet
+
+  build-test:
+    name: build-test (${{ matrix.cc }}, ${{ matrix.type }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.type }}
+          -DSCHED_CHECKS=ON
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (ASan + UBSan + invariants)
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_BUILD_TYPE=Debug
+          -DSCHED_CHECKS=ON -DSCHED_SANITIZE=ON
+      - run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j
+
+  valgrind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind
+      - run: cmake -B build -DCMAKE_C_COMPILER=gcc -DCMAKE_BUILD_TYPE=Debug -DSCHED_CHECKS=ON
+      - run: cmake --build build -j
+      - run: scripts/ci/valgrind.sh build
+
+  interface-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No malloc/free in engine main loop
+        run: scripts/ci/check_no_malloc_in_loop.sh src/engine.c
+      - name: scheduler.h change requires interface-change label
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: scripts/ci/check_interface_change.sh
+
+  # Non-gating wall-clock report: never part of ci-gate (runner noise).
+  perf-report:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -DCMAKE_C_COMPILER=gcc -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build -j
+      - run: scripts/ci/perf_report.sh build
+
+  # The only required status check. Add new jobs to `needs`.
+  ci-gate:
+    if: always()
+    needs: [format-lint, build-test, sanitizers, valgrind, interface-guard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          if echo "$NEEDS" | grep -Eq '"result": "(failure|cancelled|skipped)"'; then
+            echo "ci-gate: FAILED" >&2
+            exit 1
+          fi
+          echo "ci-gate: all jobs passed"

@@ -1,0 +1,32 @@
+# sched-sim
+
+Discrete-event scheduling simulator. Module C: event engine + pluggable policies
+(`include/scheduler.h`, `src/`).
+
+## Local build and test
+
+```bash
+cmake -B build -DSCHED_CHECKS=ON && cmake --build build -j && ctest --test-dir build --output-on-failure
+```
+
+Options: `SCHED_SANITIZE=ON` (ASan+UBSan), `SCHED_CHECKS=ON` (invariant asserts),
+`SCHED_STATS=ON` (deterministic op counters), `SCHED_WERROR=OFF`.
+
+## CI (`.github/workflows/ci.yml`)
+
+Required status check: **`ci-gate`**, which aggregates `format-lint`, `build-test`
+(gcc/clang x Debug/Release), `sanitizers`, `valgrind`, `interface-guard`.
+No wall-clock threshold gates a PR; `perf-report` runs on `main` only and is
+informational.
+
+## Pending gates
+
+Tests that report "Skipped" in ctest are placeholders waiting on a dependency.
+Replace each when it lands and add the matching CI job:
+
+| Test | Waiting on |
+| --- | --- |
+| `regression_heft80` | A's HEFT DAG file, D's HEFT schedule table |
+| `determinism` | engine main loop (add a job comparing -O0 vs -O2 output) |
+| `bounds_check` | engine main loop |
+| op-count gate (`tests/expected/perf_counts.txt`) | engine + `SCHED_STATS` counters |
