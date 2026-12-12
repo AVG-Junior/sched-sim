@@ -3,6 +3,8 @@ name: ci
 on:
   pull_request:
     branches: [main]
+    # labeled/unlabeled: interface-guard reads PR labels, so re-run when they change
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:
