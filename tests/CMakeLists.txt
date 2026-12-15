@@ -14,6 +14,18 @@ target_link_libraries(test_engine_rr PRIVATE schedsim sched_flags)
 add_test(NAME engine_rr COMMAND test_engine_rr)
 set_tests_properties(engine_rr PROPERTIES LABELS "unit")
 
+add_executable(test_dag test_dag.c)
+target_link_libraries(test_dag PRIVATE dag sched_flags)
+target_compile_definitions(test_dag PRIVATE DAG_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
+add_test(NAME dag_module COMMAND test_dag)
+set_tests_properties(dag_module PROPERTIES LABELS "unit")
+
+add_executable(test_dag_sched_bridge test_dag_sched_bridge.c)
+target_link_libraries(test_dag_sched_bridge PRIVATE dag schedsim sched_flags)
+target_compile_definitions(test_dag_sched_bridge PRIVATE DAG_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
+add_test(NAME dag_sched_bridge COMMAND test_dag_sched_bridge)
+set_tests_properties(dag_sched_bridge PROPERTIES LABELS "integration")
+
 # Pending acceptance tests. They exit 77 => reported as "Skipped" (visible in
 # ctest output), never as a silent pass. Replace each with the real test when
 # its dependency lands (see README "Pending gates").

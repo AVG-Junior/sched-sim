@@ -34,6 +34,16 @@ if(SCHED_SANITIZE)
   target_link_options(sched_flags INTERFACE -fsanitize=address,undefined)
 endif()
 
+add_library(dag src/dag.c src/dag_algo.c src/dag_csr.c src/dag_io.c src/dag_gen.c)
+target_include_directories(dag PUBLIC include)
+target_link_libraries(dag PRIVATE sched_flags)
+if(UNIX)
+  target_link_libraries(dag PUBLIC m)
+endif()
+
+add_executable(dag_cli src/dag_cli.c)
+target_link_libraries(dag_cli PRIVATE dag sched_flags)
+
 add_library(schedsim src/engine.c src/heap.c src/policy_rr.c)
 target_include_directories(schedsim PUBLIC include)
 target_include_directories(schedsim PRIVATE src)
