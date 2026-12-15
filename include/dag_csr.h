@@ -43,9 +43,7 @@ typedef struct DagCsr {
  * If all tasks have negative deadlines (< 0), sets out->deadline = NULL to match
  * sched-sim engine semantics (partial unset tasks map to INFINITY).
  */
-DagCsr *dag_export_csr(DAG *dag,
-                       bool populate_rank_u,
-                       double comm_bandwidth,
+DagCsr *dag_export_csr(DAG *dag, bool populate_rank_u, double comm_bandwidth,
                        DAGStatus *out_status);
 
 /**

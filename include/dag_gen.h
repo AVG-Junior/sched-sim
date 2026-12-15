@@ -28,18 +28,18 @@ int dag_rng_int(DagRng *rng, int lo, int hi);
  * (modeled after DAGGEN parameters).
  */
 typedef struct DagRandomConfig {
-    int num_tasks;         /**< Number of real tasks (>= 1). */
-    int num_core_types;    /**< Number of heterogeneous core types (>= 1). */
-    double fat;            /**< Width factor relative to sqrt(num_tasks), e.g., 0.5. */
-    double regularity;     /**< Layer size uniformity in [0.0, 1.0]. */
-    double density;        /**< Inter-layer edge probability/density in [0.0, 1.0]. */
-    int jump;              /**< Maximum layer span for directed edges (>= 1). */
-    double ccr;            /**< Target Communication-to-Computation Ratio (>= 0.0). */
-    double min_workload;   /**< Minimum baseline task workload (> 0.0). */
-    double max_workload;   /**< Maximum baseline task workload (>= min_workload). */
-    double heterogeneity;  /**< Max core speed disparity factor (>= 1.0). */
+    int num_tasks;               /**< Number of real tasks (>= 1). */
+    int num_core_types;          /**< Number of heterogeneous core types (>= 1). */
+    double fat;                  /**< Width factor relative to sqrt(num_tasks), e.g., 0.5. */
+    double regularity;           /**< Layer size uniformity in [0.0, 1.0]. */
+    double density;              /**< Inter-layer edge probability/density in [0.0, 1.0]. */
+    int jump;                    /**< Maximum layer span for directed edges (>= 1). */
+    double ccr;                  /**< Target Communication-to-Computation Ratio (>= 0.0). */
+    double min_workload;         /**< Minimum baseline task workload (> 0.0). */
+    double max_workload;         /**< Maximum baseline task workload (>= min_workload). */
+    double heterogeneity;        /**< Max core speed disparity factor (>= 1.0). */
     bool add_virtual_entry_exit; /**< Wraps roots/sinks with 2 zero-cost virtual nodes. */
-    uint64_t seed;         /**< Fixed deterministic random seed. */
+    uint64_t seed;               /**< Fixed deterministic random seed. */
 } DagRandomConfig;
 
 /**
@@ -55,8 +55,8 @@ typedef struct DagHeftRandomConfig {
     double beta;         /**< Heterogeneity factor in [0.0, 2.0): cost in w * (1 +/- beta/2). */
     double min_avg_cost; /**< Minimum task mean execution cost (> 0.0). */
     double max_avg_cost; /**< Maximum task mean execution cost (>= min_avg_cost). */
-    double comm_latency;   /**< B6 startup latency L (>= 0.0) used in CCR calibration. */
-    double comm_bandwidth; /**< B6 bandwidth (> 0.0) used in CCR calibration. */
+    double comm_latency; /**< B6 startup latency L (>= 0.0) used in CCR calibration. */
+    double comm_bandwidth;       /**< B6 bandwidth (> 0.0) used in CCR calibration. */
     bool add_virtual_entry_exit; /**< Wraps roots/sinks with 2 zero-cost virtual nodes. */
     uint64_t seed;               /**< Fixed deterministic random seed. */
 } DagHeftRandomConfig;
@@ -88,23 +88,15 @@ DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status);
  * Generate a Gaussian Elimination task graph for matrix dimension m >= 2.
  * Total tasks = (m^2 + m - 2) / 2, total edges = m^2 - m - 1.
  */
-DAG *dag_gen_gaussian(int matrix_size,
-                      int num_core_types,
-                      double ccr,
-                      double heterogeneity,
-                      uint64_t seed,
-                      DAGStatus *out_status);
+DAG *dag_gen_gaussian(int matrix_size, int num_core_types, double ccr, double heterogeneity,
+                      uint64_t seed, DAGStatus *out_status);
 
 /**
  * Generate an FFT task graph for num_points = 2^p (power of two >= 2).
  * Total tasks = (2*N - 1) + N*log2(N), total edges = (2*N - 2) + 2*N*log2(N).
  */
-DAG *dag_gen_fft(int num_points,
-                 int num_core_types,
-                 double ccr,
-                 double heterogeneity,
-                 uint64_t seed,
-                 DAGStatus *out_status);
+DAG *dag_gen_fft(int num_points, int num_core_types, double ccr, double heterogeneity,
+                 uint64_t seed, DAGStatus *out_status);
 
 /**
  * Generate the classic 10-task, 3-processor benchmark DAG from Topcuoglu et al.

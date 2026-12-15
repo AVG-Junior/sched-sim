@@ -199,8 +199,8 @@ DAGStatus dag_compute_rank_u(DAG *dag, double comm_bandwidth)
 
 DAGStatus dag_assign_deadlines_proportional(DAG *dag, double graph_deadline)
 {
-    if (dag == NULL || dag->nodes == NULL || dag->num_tasks <= 0 ||
-        !isfinite(graph_deadline) || graph_deadline <= 0.0) {
+    if (dag == NULL || dag->nodes == NULL || dag->num_tasks <= 0 || !isfinite(graph_deadline) ||
+        graph_deadline <= 0.0) {
         return DAG_ERR_INVALID_ARG;
     }
 

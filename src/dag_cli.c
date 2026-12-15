@@ -98,8 +98,8 @@ static void print_dag_summary(DAG *dag, double bw, bool verbose)
     (void)printf("Core Types      : %d\n", dag->num_core_types);
     (void)printf("Roots / Sinks   : %d / %d\n", stats.num_roots, stats.num_sinks);
     (void)printf("Max Depth       : %d layers\n", stats.max_depth_layers);
-    (void)printf("Total Work/Comm : %.4f / %.4f (CCR = %.4f)\n",
-                 stats.total_avg_work, stats.total_comm, stats.ccr);
+    (void)printf("Total Work/Comm : %.4f / %.4f (CCR = %.4f)\n", stats.total_avg_work,
+                 stats.total_comm, stats.ccr);
     (void)printf("Min Seq / CP_MIN: %.4f / %.4f\n", stats.min_seq_time, stats.cp_min);
 
     if (verbose || dag->num_tasks <= 32) {
@@ -110,8 +110,8 @@ static void print_dag_summary(DAG *dag, double bw, bool verbose)
         (void)printf("\nTasks (id, class, in, out, avg_cost, rank_u):\n");
         for (int i = 0; i < dag->num_tasks; ++i) {
             const TaskNode *t = &dag->nodes[i];
-            (void)printf("  T%-4d %-13s in=%-2d out=%-2d avg_w=%-8.3f rank_u=%.3f\n",
-                         t->id, dag_task_class_str(t->task_class), t->in_degree, t->out_degree,
+            (void)printf("  T%-4d %-13s in=%-2d out=%-2d avg_w=%-8.3f rank_u=%.3f\n", t->id,
+                         dag_task_class_str(t->task_class), t->in_degree, t->out_degree,
                          dag_avg_exec_cost(dag, i), t->rank_u);
         }
     }

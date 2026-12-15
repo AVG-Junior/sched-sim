@@ -85,13 +85,8 @@ static void set_out_status(DAGStatus *out, DAGStatus st)
     }
 }
 
-static DAGStatus populate_task_costs(DAG *dag,
-                                     int start_id,
-                                     int count,
-                                     double min_w,
-                                     double max_w,
-                                     double heterogeneity,
-                                     DagRng *rng)
+static DAGStatus populate_task_costs(DAG *dag, int start_id, int count, double min_w, double max_w,
+                                     double heterogeneity, DagRng *rng)
 {
     double *costs = (double *)malloc((size_t)dag->num_core_types * sizeof(double));
     if (costs == NULL) {
@@ -131,9 +126,7 @@ static DAGStatus populate_task_costs(DAG *dag,
     return DAG_OK;
 }
 
-static void scale_edges_to_ccr_model(DAG *dag,
-                                     double target_ccr,
-                                     double comm_latency,
+static void scale_edges_to_ccr_model(DAG *dag, double target_ccr, double comm_latency,
                                      double comm_bandwidth)
 {
     if (dag == NULL || dag->num_edges == 0 || !isfinite(comm_bandwidth) || comm_bandwidth <= 0.0 ||
@@ -169,9 +162,8 @@ static void scale_edges_to_ccr_model(DAG *dag,
     double target_comm_time = target_ccr * total_work;
     double latency_total = (double)dag->num_edges * comm_latency;
     double target_transfer_time = target_comm_time - latency_total;
-    double scale = (target_transfer_time > 0.0)
-                       ? ((target_transfer_time * comm_bandwidth) / raw_comm)
-                       : 0.0;
+    double scale =
+        (target_transfer_time > 0.0) ? ((target_transfer_time * comm_bandwidth) / raw_comm) : 0.0;
     for (int i = 0; i < dag->num_tasks; ++i) {
         for (AdjEdge *e = dag->nodes[i].succ_head; e != NULL; e = e->next) {
             e->data_size *= scale;
@@ -209,15 +201,13 @@ DagRandomConfig dag_random_config_default(void)
 
 DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status)
 {
-    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_core_types <= 0 ||
-        !isfinite(cfg->fat) || cfg->fat <= 0.0 ||
-        !isfinite(cfg->regularity) || cfg->regularity < 0.0 || cfg->regularity > 1.0 ||
-        !isfinite(cfg->density) || cfg->density < 0.0 || cfg->density > 1.0 ||
-        cfg->jump < 1 ||
-        !isfinite(cfg->ccr) || cfg->ccr < 0.0 ||
-        !isfinite(cfg->min_workload) || cfg->min_workload <= 0.0 ||
-        !isfinite(cfg->max_workload) || cfg->max_workload < cfg->min_workload ||
-        !isfinite(cfg->heterogeneity) || cfg->heterogeneity < 1.0) {
+    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_core_types <= 0 || !isfinite(cfg->fat) ||
+        cfg->fat <= 0.0 || !isfinite(cfg->regularity) || cfg->regularity < 0.0 ||
+        cfg->regularity > 1.0 || !isfinite(cfg->density) || cfg->density < 0.0 ||
+        cfg->density > 1.0 || cfg->jump < 1 || !isfinite(cfg->ccr) || cfg->ccr < 0.0 ||
+        !isfinite(cfg->min_workload) || cfg->min_workload <= 0.0 || !isfinite(cfg->max_workload) ||
+        cfg->max_workload < cfg->min_workload || !isfinite(cfg->heterogeneity) ||
+        cfg->heterogeneity < 1.0) {
         set_out_status(out_status, DAG_ERR_INVALID_ARG);
         return NULL;
     }
@@ -234,16 +224,15 @@ DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status)
     dag->seed = cfg->seed;
 
     char desc_buf[DAG_DESC_MAX_LEN];
-    (void)snprintf(desc_buf, sizeof(desc_buf),
-                   "random_v%d_fat%.2f_den%.2f_jmp%d_ccr%.2f_seed%llu", real_v, cfg->fat,
-                   cfg->density, cfg->jump, cfg->ccr, (unsigned long long)cfg->seed);
+    (void)snprintf(desc_buf, sizeof(desc_buf), "random_v%d_fat%.2f_den%.2f_jmp%d_ccr%.2f_seed%llu",
+                   real_v, cfg->fat, cfg->density, cfg->jump, cfg->ccr,
+                   (unsigned long long)cfg->seed);
     dag_set_desc(dag, desc_buf);
 
     DagRng rng;
     dag_rng_seed(&rng, cfg->seed);
 
-    DAGStatus st = populate_task_costs(dag, base_id, real_v,
-                                       cfg->min_workload, cfg->max_workload,
+    DAGStatus st = populate_task_costs(dag, base_id, real_v, cfg->min_workload, cfg->max_workload,
                                        cfg->heterogeneity, &rng);
     if (st != DAG_OK) {
         dag_destroy(dag);
@@ -462,13 +451,8 @@ DagHeftRandomConfig dag_heft_random_config_default(void)
     return cfg;
 }
 
-static DAGStatus populate_heft_costs(DAG *dag,
-                                     int start_id,
-                                     int count,
-                                     double min_w,
-                                     double max_w,
-                                     double beta,
-                                     DagRng *rng)
+static DAGStatus populate_heft_costs(DAG *dag, int start_id, int count, double min_w, double max_w,
+                                     double beta, DagRng *rng)
 {
     double *costs = (double *)malloc((size_t)dag->num_core_types * sizeof(double));
     if (costs == NULL) {
@@ -501,13 +485,12 @@ static DAGStatus populate_heft_costs(DAG *dag,
 
 DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status)
 {
-    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_core_types <= 0 ||
-        !isfinite(cfg->alpha) || cfg->alpha <= 0.0 || cfg->max_out_degree < 1 ||
-        !isfinite(cfg->ccr) || cfg->ccr < 0.0 || !isfinite(cfg->beta) || cfg->beta < 0.0 ||
-        cfg->beta >= 2.0 || !isfinite(cfg->min_avg_cost) || cfg->min_avg_cost <= 0.0 ||
-        !isfinite(cfg->max_avg_cost) || cfg->max_avg_cost < cfg->min_avg_cost ||
-        !isfinite(cfg->comm_latency) || cfg->comm_latency < 0.0 ||
-        !isfinite(cfg->comm_bandwidth) || cfg->comm_bandwidth <= 0.0) {
+    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_core_types <= 0 || !isfinite(cfg->alpha) ||
+        cfg->alpha <= 0.0 || cfg->max_out_degree < 1 || !isfinite(cfg->ccr) || cfg->ccr < 0.0 ||
+        !isfinite(cfg->beta) || cfg->beta < 0.0 || cfg->beta >= 2.0 ||
+        !isfinite(cfg->min_avg_cost) || cfg->min_avg_cost <= 0.0 || !isfinite(cfg->max_avg_cost) ||
+        cfg->max_avg_cost < cfg->min_avg_cost || !isfinite(cfg->comm_latency) ||
+        cfg->comm_latency < 0.0 || !isfinite(cfg->comm_bandwidth) || cfg->comm_bandwidth <= 0.0) {
         set_out_status(out_status, DAG_ERR_INVALID_ARG);
         return NULL;
     }
@@ -524,16 +507,16 @@ DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status)
     dag->seed = cfg->seed;
 
     char desc_buf[DAG_DESC_MAX_LEN];
-    (void)snprintf(desc_buf, sizeof(desc_buf),
-                   "heft_rand_v%d_a%.2f_deg%d_ccr%.2f_b%.2f_s%llu", real_v, cfg->alpha,
-                   cfg->max_out_degree, cfg->ccr, cfg->beta, (unsigned long long)cfg->seed);
+    (void)snprintf(desc_buf, sizeof(desc_buf), "heft_rand_v%d_a%.2f_deg%d_ccr%.2f_b%.2f_s%llu",
+                   real_v, cfg->alpha, cfg->max_out_degree, cfg->ccr, cfg->beta,
+                   (unsigned long long)cfg->seed);
     dag_set_desc(dag, desc_buf);
 
     DagRng rng;
     dag_rng_seed(&rng, cfg->seed);
 
-    DAGStatus st = populate_heft_costs(dag, base_id, real_v, cfg->min_avg_cost,
-                                       cfg->max_avg_cost, cfg->beta, &rng);
+    DAGStatus st = populate_heft_costs(dag, base_id, real_v, cfg->min_avg_cost, cfg->max_avg_cost,
+                                       cfg->beta, &rng);
     if (st != DAG_OK) {
         dag_destroy(dag);
         set_out_status(out_status, st);
@@ -699,16 +682,11 @@ heft_rand_fail:
 
 /* ---------------- Deterministic Structural Generators (Gaussian / FFT) ---------------- */
 
-DAG *dag_gen_gaussian(int matrix_size,
-                      int num_core_types,
-                      double ccr,
-                      double heterogeneity,
-                      uint64_t seed,
-                      DAGStatus *out_status)
+DAG *dag_gen_gaussian(int matrix_size, int num_core_types, double ccr, double heterogeneity,
+                      uint64_t seed, DAGStatus *out_status)
 {
-    if (matrix_size < 2 || matrix_size > 20000 || num_core_types <= 0 ||
-        !isfinite(ccr) || ccr < 0.0 ||
-        !isfinite(heterogeneity) || heterogeneity < 1.0) {
+    if (matrix_size < 2 || matrix_size > 20000 || num_core_types <= 0 || !isfinite(ccr) ||
+        ccr < 0.0 || !isfinite(heterogeneity) || heterogeneity < 1.0) {
         set_out_status(out_status, DAG_ERR_INVALID_ARG);
         return NULL;
     }
@@ -803,17 +781,12 @@ gauss_fail:
     return NULL;
 }
 
-DAG *dag_gen_fft(int num_points,
-                 int num_core_types,
-                 double ccr,
-                 double heterogeneity,
-                 uint64_t seed,
-                 DAGStatus *out_status)
+DAG *dag_gen_fft(int num_points, int num_core_types, double ccr, double heterogeneity,
+                 uint64_t seed, DAGStatus *out_status)
 {
     if (num_points < 2 || num_points > (1 << 20) || (num_points & (num_points - 1)) != 0 ||
-        num_core_types <= 0 ||
-        !isfinite(ccr) || ccr < 0.0 ||
-        !isfinite(heterogeneity) || heterogeneity < 1.0) {
+        num_core_types <= 0 || !isfinite(ccr) || ccr < 0.0 || !isfinite(heterogeneity) ||
+        heterogeneity < 1.0) {
         set_out_status(out_status, DAG_ERR_INVALID_ARG);
         return NULL;
     }
@@ -913,16 +886,16 @@ DAG *dag_gen_heft_example(DAGStatus *out_status)
 {
     /* Topcuoglu, Hariri, Wu, IEEE TPDS 13(3), 2002, Fig. 1 & Table 1 */
     static const double w[10][3] = {
-        {14.0, 16.0,  9.0}, /* n1 (id 0) */
+        {14.0, 16.0, 9.0},  /* n1 (id 0) */
         {13.0, 19.0, 18.0}, /* n2 (id 1) */
         {11.0, 13.0, 19.0}, /* n3 (id 2) */
-        {13.0,  8.0, 17.0}, /* n4 (id 3) */
+        {13.0, 8.0, 17.0},  /* n4 (id 3) */
         {12.0, 13.0, 10.0}, /* n5 (id 4) */
-        {13.0, 16.0,  9.0}, /* n6 (id 5) */
-        { 7.0, 15.0, 11.0}, /* n7 (id 6) */
-        { 5.0, 11.0, 14.0}, /* n8 (id 7) */
+        {13.0, 16.0, 9.0},  /* n6 (id 5) */
+        {7.0, 15.0, 11.0},  /* n7 (id 6) */
+        {5.0, 11.0, 14.0},  /* n8 (id 7) */
         {18.0, 12.0, 20.0}, /* n9 (id 8) */
-        {21.0,  7.0, 16.0}  /* n10 (id 9) */
+        {21.0, 7.0, 16.0}   /* n10 (id 9) */
     };
 
     typedef struct {
@@ -931,17 +904,10 @@ DAG *dag_gen_heft_example(DAGStatus *out_status)
         double data;
     } HeftEdgeSpec;
 
-    static const HeftEdgeSpec edges[] = {
-        {0, 1, 18.0}, {0, 2, 12.0}, {0, 3,  9.0}, {0, 4, 11.0}, {0, 5, 14.0},
-        {1, 7, 19.0}, {1, 8, 16.0},
-        {2, 6, 23.0},
-        {3, 7, 27.0}, {3, 8, 23.0},
-        {4, 8, 13.0},
-        {5, 7, 15.0},
-        {6, 9, 17.0},
-        {7, 9, 11.0},
-        {8, 9, 13.0}
-    };
+    static const HeftEdgeSpec edges[] = {{0, 1, 18.0}, {0, 2, 12.0}, {0, 3, 9.0},  {0, 4, 11.0},
+                                         {0, 5, 14.0}, {1, 7, 19.0}, {1, 8, 16.0}, {2, 6, 23.0},
+                                         {3, 7, 27.0}, {3, 8, 23.0}, {4, 8, 13.0}, {5, 7, 15.0},
+                                         {6, 9, 17.0}, {7, 9, 11.0}, {8, 9, 13.0}};
 
     DAG *dag = dag_create(10, 3);
     if (dag == NULL) {

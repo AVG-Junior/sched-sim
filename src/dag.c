@@ -90,11 +90,7 @@ void dag_set_desc(DAG *dag, const char *desc)
     (void)snprintf(dag->desc, sizeof(dag->desc), "%s", desc);
 }
 
-DAGStatus dag_set_task(DAG *dag,
-                       int id,
-                       TaskClass task_class,
-                       double workload,
-                       double deadline,
+DAGStatus dag_set_task(DAG *dag, int id, TaskClass task_class, double workload, double deadline,
                        const double *exec_costs)
 {
     if (dag == NULL || dag->nodes == NULL) {

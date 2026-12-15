@@ -36,10 +36,7 @@ void dag_csr_destroy(DagCsr *csr)
     free(csr);
 }
 
-DagCsr *dag_export_csr(DAG *dag,
-                       bool populate_rank_u,
-                       double comm_bandwidth,
-                       DAGStatus *out_status)
+DagCsr *dag_export_csr(DAG *dag, bool populate_rank_u, double comm_bandwidth, DAGStatus *out_status)
 {
     if (dag == NULL || dag->nodes == NULL || dag->num_tasks <= 0 || dag->num_edges < 0 ||
         dag->num_core_types <= 0 || dag->num_tasks >= INT_MAX) {
@@ -121,10 +118,10 @@ DagCsr *dag_export_csr(DAG *dag,
         csr->rank_u = (double *)malloc(v_sz * sizeof(double));
     }
 
-    bool alloc_ok = (csr->succ_off != NULL && csr->pred_off != NULL && csr->task_type != NULL &&
-                     csr->workload != NULL && csr->exec_cost != NULL &&
-                     (!has_any_deadline || csr->deadline != NULL) &&
-                     (!has_all_ranks || csr->rank_u != NULL));
+    bool alloc_ok =
+        (csr->succ_off != NULL && csr->pred_off != NULL && csr->task_type != NULL &&
+         csr->workload != NULL && csr->exec_cost != NULL &&
+         (!has_any_deadline || csr->deadline != NULL) && (!has_all_ranks || csr->rank_u != NULL));
 
     if (alloc_ok && e > 0) {
         size_t e_sz = (size_t)e;
