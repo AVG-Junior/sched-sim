@@ -103,7 +103,7 @@ DagCsr *dag_export_csr(DAG *dag, bool populate_rank_u, double comm_bandwidth, DA
     csr->cp_min = stats.cp_min;
 
     size_t v_sz = (size_t)v;
-    size_t vp1_sz = (size_t)(v + 1);
+    size_t vp1_sz = v_sz + 1;
     size_t cost_count = v_sz * (size_t)c_types;
 
     csr->succ_off = (int *)calloc(vp1_sz, sizeof(int));

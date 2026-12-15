@@ -40,17 +40,9 @@ static int g_tests_failed = 0;
         }                                                                                          \
     } while (0)
 
-static int verify_dag_invariants(DAG *dag)
+static int verify_dag_invariants_with_pos(DAG *dag, int *pos)
 {
-    CHECK(dag != NULL);
-    CHECK(dag->num_tasks > 0);
-    CHECK(dag->num_core_types > 0);
-    CHECK(dag_kahn_sort(dag) == DAG_OK);
-    CHECK(dag->is_topo_valid);
-
     int n = dag->num_tasks;
-    int *pos = (int *)malloc((size_t)n * sizeof(int));
-    CHECK(pos != NULL);
     for (int i = 0; i < n; ++i) {
         pos[i] = -1;
     }
@@ -98,9 +90,22 @@ static int verify_dag_invariants(DAG *dag)
 
     CHECK(total_out == dag->num_edges);
     CHECK(total_in == dag->num_edges);
-
-    free(pos);
     return 0;
+}
+
+static int verify_dag_invariants(DAG *dag)
+{
+    CHECK(dag != NULL);
+    CHECK(dag->num_tasks > 0);
+    CHECK(dag->num_core_types > 0);
+    CHECK(dag_kahn_sort(dag) == DAG_OK);
+    CHECK(dag->is_topo_valid);
+
+    int *pos = (int *)malloc((size_t)dag->num_tasks * sizeof(int));
+    CHECK(pos != NULL);
+    int rc = verify_dag_invariants_with_pos(dag, pos);
+    free(pos);
+    return rc;
 }
 
 static int compare_dags_exact(const DAG *a, const DAG *b)
