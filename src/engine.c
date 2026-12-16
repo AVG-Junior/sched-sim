@@ -12,12 +12,19 @@
  *    Communication only delays the start (start = max(now, DAT)); it does not
  *    occupy a core.
  *  - `migrations` counts DAG edges whose endpoints ran on different cores.
- *  - Decisions run after every single event, as in the plan.
+ *  - All events with the same timestamp are handled first, then the decision
+ *    loop runs once (G4).
+ *  - Actual time = est_time(task, core) * bias * noise[task]; noise is a
+ *    lognormal multiplier drawn per seed before the loop (src/noise.c), bias
+ *    is 1.0 until B3 is decided. B's actual_time() is no longer called.
+ *  - Waiting (dispatch -> start) and computing (start -> finish) are recorded
+ *    separately (G5); busy_time counts computing only.
  *  - Table mode keeps each core's order and starts tasks as early as data
  *    allows (eager). It never force-dispatches: an order that contradicts the
  *    DAG ends in SCHED_ERR_DEADLOCK.
  */
 #include "heap.h"
+#include "noise.h"
 #include "sched_policies.h"
 #include "scheduler.h"
 
@@ -43,6 +50,13 @@
 #define SCHED_CHECK(cond) ((void)0)
 #endif
 
+/* Event-log time format; SCHED_LOG_HEX prints exact bits (determinism test). */
+#ifdef SCHED_LOG_HEX
+#define SCHED_TFMT "%a"
+#else
+#define SCHED_TFMT "%.3f"
+#endif
+
 enum { TS_WAITING, TS_READY, TS_RUNNING, TS_DONE };
 typedef enum { EV_TASK_FINISH = 0 } EventType;
 
@@ -62,7 +76,8 @@ typedef struct {
     int busy;
     int running; /* task id or -1 */
     double free_at;
-    double busy_time;
+    double busy_time; /* computing only */
+    double wait_time; /* reserved but waiting for data */
 } Core;
 
 typedef struct {
@@ -70,6 +85,7 @@ typedef struct {
     int remaining; /* unfinished predecessors */
     int core;      /* -1 until dispatched */
     uint64_t ready_seq;
+    double t_ready, t_dispatch, t_data_ready;
     double act_start, act_finish;
 } TaskState;
 
@@ -90,6 +106,7 @@ struct SimState {
     int n_batch;
     uint64_t *core_dispatched; /* per core */
     int *tbl_core, *tbl_pos;   /* table mode: per task, else NULL */
+    double *noise;             /* per-task lognormal multiplier, from cfg->seed */
     Heap events, ready;
     /* accumulated outputs */
     double energy;
@@ -383,6 +400,7 @@ static void sim_destroy(SimState *s)
     free(s->core_dispatched);
     free(s->tbl_core);
     free(s->tbl_pos);
+    free(s->noise);
     free(s);
 }
 
@@ -407,12 +425,13 @@ static int sim_create(const Config *cfg, SimState **out)
     s->deferred = alloc_array(v, sizeof *s->deferred);
     s->batch = alloc_array((size_t)s->n_cores, sizeof *s->batch);
     s->core_dispatched = alloc_array((size_t)s->n_cores, sizeof *s->core_dispatched);
+    s->noise = alloc_array(v, sizeof *s->noise);
     if (cfg->table != NULL) {
         s->tbl_core = alloc_array(v, sizeof *s->tbl_core);
         s->tbl_pos = alloc_array(v, sizeof *s->tbl_pos);
     }
     if (s->cores == NULL || s->ts == NULL || s->pred_bytes == NULL || s->deferred == NULL ||
-        s->batch == NULL || s->core_dispatched == NULL ||
+        s->batch == NULL || s->core_dispatched == NULL || s->noise == NULL ||
         (cfg->table != NULL && (s->tbl_core == NULL || s->tbl_pos == NULL))) {
         goto fail;
     }
@@ -420,6 +439,15 @@ static int sim_create(const Config *cfg, SimState **out)
         heap_init(&s->ready, sizeof(ReadyItem), v, ready_less) != HEAP_OK) {
         goto fail;
     }
+    if (noise_build(cfg->seed, cfg->sigma, v, s->noise) != NOISE_OK) {
+        rc = SCHED_ERR_ARG;
+        goto fail;
+    }
+#ifdef SCHED_CHECKS
+    for (size_t i = 0; i < v && !(cfg->sigma > 0.0); i++) {
+        SCHED_CHECK(!(s->noise[i] < 1.0) && !(s->noise[i] > 1.0)); /* sigma = 0 => exactly 1 */
+    }
+#endif
     rc = build_pred_bytes(s);
     if (rc == SCHED_OK && cfg->table != NULL) {
         rc = build_table(s);
@@ -449,6 +477,7 @@ static int make_ready(SimState *s, int task)
 {
     TaskState *t = &s->ts[task];
     t->state = TS_READY;
+    t->t_ready = s->now;
     t->ready_seq = s->next_ready_seq++;
     double prio = s->pol->priority(s, task, s->pol->ctx);
     if (isnan(prio)) {
@@ -458,6 +487,15 @@ static int make_ready(SimState *s, int task)
     return heap_push(&s->ready, &it) == HEAP_OK ? SCHED_OK : SCHED_ERR_NOMEM;
 }
 
+/* Systematic per-(type, core) error factor (B3). 1.0 until decided; only data changes. */
+static double bias_factor(const SimState *s, int task, int core)
+{
+    (void)s;
+    (void)task;
+    (void)core;
+    return 1.0;
+}
+
 static int dispatch(SimState *s, int task, int core)
 {
     TaskState *t = &s->ts[task];
@@ -465,7 +503,7 @@ static int dispatch(SimState *s, int task, int core)
     SCHED_CHECK(!s->cores[core].busy);
 
     double dat = sim_data_ready(s, task, core);
-    double dur = actual_time(task, core);
+    double dur = est_time(task, core) * bias_factor(s, task, core) * s->noise[task];
     if (!isfinite(dat) || !isfinite(dur) || dur < 0.0) {
         return SCHED_ERR_VALUE;
     }
@@ -489,6 +527,8 @@ static int dispatch(SimState *s, int task, int core)
     }
     t->state = TS_RUNNING;
     t->core = core;
+    t->t_dispatch = s->now;
+    t->t_data_ready = dat;
     t->act_start = start;
     t->act_finish = ev.time;
     Core *c = &s->cores[core];
@@ -496,6 +536,7 @@ static int dispatch(SimState *s, int task, int core)
     c->running = task;
     c->free_at = ev.time;
     c->busy_time += dur;
+    c->wait_time += start - s->now;
     s->n_idle--;
     s->energy += en;
     s->n_dispatched++;
@@ -586,8 +627,10 @@ static int flush_batch(SimState *s, FILE *log)
     int rc = SCHED_OK;
     for (int k = 0; k < s->n_batch && rc == SCHED_OK && log != NULL; k++) {
         const TaskState *t = &s->ts[s->batch[k]];
-        rc = log_ok(fprintf(log, "t=%.3f DISPATCH task=%d core=%d start=%.3f finish=%.3f\n", s->now,
-                            s->batch[k], t->core, t->act_start, t->act_finish));
+        rc = log_ok(fprintf(log,
+                            "t=" SCHED_TFMT " DISPATCH task=%d core=%d start=" SCHED_TFMT
+                            " finish=" SCHED_TFMT "\n",
+                            s->now, s->batch[k], t->core, t->act_start, t->act_finish));
     }
     s->n_batch = 0;
     return rc;
@@ -627,7 +670,8 @@ static int handle_finish(SimState *s, const Event *ev, FILE *log)
 
     int rc = SCHED_OK;
     if (log != NULL) {
-        rc = log_ok(fprintf(log, "t=%.3f FINISH task=%d core=%d\n", s->now, ev->task, core));
+        rc = log_ok(
+            fprintf(log, "t=" SCHED_TFMT " FINISH task=%d core=%d\n", s->now, ev->task, core));
     }
     const Policy *pol = s->pol;
     if (rc == SCHED_OK && pol->on_finish != NULL) {
@@ -641,6 +685,27 @@ static int handle_finish(SimState *s, const Event *ev, FILE *log)
         }
     }
     return rc;
+}
+
+/* G5 invariants: ready <= dispatch <= start <= finish, data_ready <= start, and
+ * per core the waiting plus computing time fits in the makespan. */
+static void check_timelines(const SimState *s, double makespan)
+{
+#ifdef SCHED_CHECKS
+    for (int i = 0; i < s->dag->v; i++) {
+        const TaskState *t = &s->ts[i];
+        SCHED_CHECK(!(t->t_dispatch < t->t_ready) && !(t->act_start < t->t_dispatch));
+        SCHED_CHECK(!(t->act_finish < t->act_start) && !(t->act_start < t->t_data_ready));
+    }
+    for (int j = 0; j < s->n_cores; j++) {
+        const Core *c = &s->cores[j];
+        SCHED_CHECK(!(c->wait_time < 0.0) && !(c->busy_time < 0.0));
+        SCHED_CHECK(!(c->wait_time + c->busy_time > makespan * (1.0 + 1e-12)));
+    }
+#else
+    (void)s;
+    (void)makespan;
+#endif
 }
 
 /* ---------- entry point ---------- */
@@ -701,6 +766,13 @@ int run(const Config *cfg, Result *out, FILE *event_log)
             break;
         }
         rc = handle_finish(s, &ev, event_log);
+        /* G4: drain every event at this same timestamp before deciding. */
+        Event next;
+        while (rc == SCHED_OK && heap_peek(&s->events, &next) == HEAP_OK &&
+               !(ev.time < next.time) && !(next.time < ev.time)) {
+            rc = heap_pop(&s->events, &ev) == HEAP_OK ? handle_finish(s, &ev, event_log)
+                                                      : SCHED_ERR_VALUE;
+        }
         if (rc == SCHED_OK) {
             rc = decide_and_log(s, event_log, &sched_ns);
         }
@@ -713,6 +785,7 @@ int run(const Config *cfg, Result *out, FILE *event_log)
     if (rc == SCHED_OK) {
         SCHED_CHECK(heap_len(&s->ready) == 0 && s->n_idle == s->n_cores);
         fill_result(s, sched_ns, out);
+        check_timelines(s, out->makespan);
     }
     sim_destroy(s);
     return rc;

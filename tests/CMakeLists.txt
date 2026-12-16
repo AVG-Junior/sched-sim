@@ -14,8 +14,18 @@ target_link_libraries(test_engine_rr PRIVATE schedsim sched_flags)
 add_test(NAME engine_rr COMMAND test_engine_rr)
 set_tests_properties(engine_rr PROPERTIES LABELS "unit")
 
+add_executable(test_noise test_noise.c)
+target_include_directories(test_noise PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_noise PRIVATE schedsim sched_flags)
+add_test(NAME noise COMMAND test_noise)
+set_tests_properties(noise PROPERTIES LABELS "unit")
+
+add_library(heft_fixture STATIC heft_fixture.c)
+target_link_libraries(heft_fixture PUBLIC schedsim PRIVATE sched_flags)
+
 add_executable(test_heft_example test_heft_example.c)
-target_link_libraries(test_heft_example PRIVATE schedsim sched_flags)
+target_include_directories(test_heft_example PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_heft_example PRIVATE heft_fixture schedsim sched_flags)
 target_compile_definitions(test_heft_example PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/expected")
 add_test(NAME regression_heft80 COMMAND test_heft_example)
 set_tests_properties(regression_heft80 PROPERTIES LABELS "regression")
@@ -28,5 +38,23 @@ function(sched_pending name label reason)
   set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS "${label}")
 endfunction()
 
-sched_pending(determinism determinism "same seed bit-identical across -O0/-O2 with sigma>0 (needs eps noise table, D4); repeat-run checks already in regression_heft80")
 sched_pending(bounds_check bounds "makespan >= max(critical path, work/rate) (needs engine main loop)")
+
+# Determinism: the same engine sources built at -O0 and at -O2 must print
+# bit-identical logs and results (times in %a via SCHED_LOG_HEX). The target's
+# -O flag comes after the build type's, so it wins.
+foreach(opt O0 O2)
+  add_library(schedsim_det_${opt} STATIC ${SCHED_ENGINE_SOURCES_ABS})
+  target_include_directories(schedsim_det_${opt} PUBLIC ${PROJECT_SOURCE_DIR}/include
+                             PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_definitions(schedsim_det_${opt} PRIVATE _POSIX_C_SOURCE=200809L SCHED_LOG_HEX=1)
+  target_compile_options(schedsim_det_${opt} PRIVATE -${opt})
+  target_link_libraries(schedsim_det_${opt} PRIVATE sched_flags PUBLIC m)
+  add_executable(det_dump_${opt} det_dump.c heft_fixture.c)
+  target_compile_options(det_dump_${opt} PRIVATE -${opt})
+  target_link_libraries(det_dump_${opt} PRIVATE schedsim_det_${opt} sched_flags)
+endforeach()
+add_test(NAME determinism
+  COMMAND ${CMAKE_COMMAND} -DA=$<TARGET_FILE:det_dump_O0> -DB=$<TARGET_FILE:det_dump_O2>
+          -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/det_compare.cmake)
+set_tests_properties(determinism PROPERTIES LABELS "determinism")

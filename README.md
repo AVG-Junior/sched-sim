@@ -26,8 +26,17 @@ Runs on a fixture inside `tests/test_heft_example.c` (DAG, costs, rank_u written
 out by hand) until A's reader and D's schedule table land; then only the input
 source changes. Table mode: HEFT schedule at sigma = 0 must give makespan 80 and
 the per-task start/finish in `tests/expected/heft_example.txt`. Dynamic EFT must
-match `tests/expected/eft_example.log` (makespan 76). Both references come from
+match `tests/expected/eft_example.log` (makespan 76), and the variant that may
+wait for a faster busy core must match `tests/expected/eft_wait_example.log` (82). Both references come from
 `tests/expected/gen_heft_examples.py`, which shares no code with the engine.
+
+## Determinism (`determinism`)
+
+`tests/det_dump.c` runs the HEFT example for every policy, two seeds and three
+sigmas, printing times in `%a`. The engine is built twice from the same sources
+(-O0 and -O2); `tests/det_compare.cmake` requires byte-identical output. Noise
+comes from one Z table per seed (`src/noise.c`), shared by all policies and
+sigmas; `noise` unit tests check the PRNG against independent reference values.
 
 ## Pending gates
 
@@ -36,6 +45,5 @@ Replace each when it lands and add the matching CI job:
 
 | Test | Waiting on |
 | --- | --- |
-| `determinism` | same seed bit-identical across -O0/-O2 with sigma > 0 (needs `eps` noise table from B/D4; repeat-run checks already in `engine_rr` and `regression_heft80`) |
 | `bounds_check` | random-DAG batch over all policies (needs a random-DAG generator from A) |
 | op-count gate (`tests/expected/perf_counts.txt`) | engine + `SCHED_STATS` counters |
