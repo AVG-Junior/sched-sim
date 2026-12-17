@@ -14,6 +14,12 @@ target_link_libraries(test_engine_rr PRIVATE schedsim sched_flags)
 add_test(NAME engine_rr COMMAND test_engine_rr)
 set_tests_properties(engine_rr PROPERTIES LABELS "unit")
 
+add_executable(test_heft_example test_heft_example.c)
+target_link_libraries(test_heft_example PRIVATE schedsim sched_flags)
+target_compile_definitions(test_heft_example PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/expected")
+add_test(NAME regression_heft80 COMMAND test_heft_example)
+set_tests_properties(regression_heft80 PROPERTIES LABELS "regression")
+
 # Pending acceptance tests. They exit 77 => reported as "Skipped" (visible in
 # ctest output), never as a silent pass. Replace each with the real test when
 # its dependency lands (see README "Pending gates").
@@ -22,6 +28,5 @@ function(sched_pending name label reason)
   set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS "${label}")
 endfunction()
 
-sched_pending(regression_heft80 regression "HEFT example sigma=0 -> makespan 80 (needs A DAG file + D schedule table)")
-sched_pending(determinism determinism "same seed bit-identical across -O0/-O2 (needs engine main loop)")
+sched_pending(determinism determinism "same seed bit-identical across -O0/-O2 with sigma>0 (needs eps noise table, D4); repeat-run checks already in regression_heft80")
 sched_pending(bounds_check bounds "makespan >= max(critical path, work/rate) (needs engine main loop)")

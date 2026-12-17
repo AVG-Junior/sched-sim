@@ -34,7 +34,7 @@ if(SCHED_SANITIZE)
   target_link_options(sched_flags INTERFACE -fsanitize=address,undefined)
 endif()
 
-add_library(schedsim src/engine.c src/heap.c src/policy_rr.c)
+add_library(schedsim src/engine.c src/heap.c src/policy_rr.c src/policy_eft.c src/policy_table.c)
 target_include_directories(schedsim PUBLIC include)
 target_include_directories(schedsim PRIVATE src)
 target_compile_definitions(schedsim PRIVATE _POSIX_C_SOURCE=200809L) # clock_gettime under strict -std=c11
