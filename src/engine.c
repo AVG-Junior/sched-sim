@@ -29,6 +29,7 @@
 #include "noise.h"
 #include "sched_policies.h"
 #include "scheduler.h"
+#include "trace.h"
 
 #include <limits.h>
 #include <math.h>
@@ -80,6 +81,7 @@ typedef struct {
     double free_at;   /* busy: ESTIMATED finish (policies read it); idle: last finish */
     double busy_time; /* computing only */
     double wait_time; /* reserved but waiting for data */
+    double energy;    /* dynamic */
 } Core;
 
 typedef struct {
@@ -89,6 +91,7 @@ typedef struct {
     uint64_t ready_seq;
     double t_ready, t_dispatch, t_data_ready;
     double act_start, act_finish;
+    double est, energy;
 } TaskState;
 
 struct SimState {
@@ -534,12 +537,15 @@ static int dispatch(SimState *s, int task, int core)
     t->t_data_ready = dat;
     t->act_start = start;
     t->act_finish = ev.time;
+    t->est = est;
+    t->energy = en;
     Core *c = &s->cores[core];
     c->busy = 1;
     c->running = task;
     c->free_at = start + est; /* not ev.time: that would leak the noise to policies */
     c->busy_time += dur;
     c->wait_time += start - s->now;
+    c->energy += en;
     s->n_idle--;
     s->energy += en;
     s->n_dispatched++;
@@ -735,8 +741,92 @@ static void fill_result(const SimState *s, double sched_ns, Result *out)
     out->deadline_miss = miss;
 }
 
+static void trace_tasks(const SimState *s, RunTrace *tr)
+{
+    const Dag *d = s->dag;
+    tr->task_miss = -1;
+    tr->dag_miss = -1;
+    for (int i = 0; i < d->v; i++) {
+        const TaskState *t = &s->ts[i];
+        /* Transfers are recomputed below; they must give the times the run used. */
+        SCHED_CHECK(!(sim_data_ready(s, i, t->core) < t->t_data_ready) &&
+                    !(t->t_data_ready < sim_data_ready(s, i, t->core)));
+        TaskTrace *o = &tr->tasks[i];
+        o->ready = t->t_ready;
+        o->dispatch = t->t_dispatch;
+        o->data_ready = t->t_data_ready;
+        o->start = t->act_start;
+        o->finish = t->act_finish;
+        o->est = t->est;
+        o->energy = t->energy;
+        o->core = t->core;
+        tr->cores[t->core].n_tasks++;
+        if (d->deadline == NULL || !isfinite(d->deadline[i])) {
+            o->lft = (double)INFINITY;
+            o->miss = -1;
+            continue;
+        }
+        o->lft = d->deadline[i];
+        o->miss = o->lft < o->finish;
+        tr->task_miss = (tr->task_miss < 0 ? 0 : tr->task_miss) + o->miss;
+        if (d->succ_off[i] == d->succ_off[i + 1] && tr->dag_miss < o->miss) {
+            tr->dag_miss = o->miss;
+        }
+    }
+}
+
+/* One record per edge in succ order; needs tr->tasks. */
+static void trace_transfers(const SimState *s, RunTrace *tr)
+{
+    const Dag *d = s->dag;
+    int n_cross = 0;
+    for (int u = 0; u < d->v; u++) {
+        for (int k = d->succ_off[u]; k < d->succ_off[u + 1]; k++) {
+            TransferTrace *o = &tr->transfers[k];
+            o->src = u;
+            o->dst = d->succ[k];
+            o->src_core = tr->tasks[u].core;
+            o->dst_core = tr->tasks[o->dst].core;
+            o->bytes = d->edge_data != NULL ? d->edge_data[k] : 0.0;
+            o->start = tr->tasks[u].finish;
+            o->arrive = o->start;
+            if (o->src_core != o->dst_core) {
+                o->arrive += comm_time(o->src_core, o->dst_core, o->bytes);
+                tr->transfer_volume += o->bytes;
+                n_cross++;
+            }
+        }
+    }
+    SCHED_CHECK(n_cross == s->migrations);
+    (void)n_cross;
+}
+
+static void fill_trace(const SimState *s, double makespan, RunTrace *tr)
+{
+    for (int j = 0; j < s->n_cores; j++) {
+        const Core *c = &s->cores[j];
+        CoreTrace *o = &tr->cores[j];
+        double idle = makespan - c->busy_time - c->wait_time;
+        o->is_perf = sim_core_is_perf(s, j);
+        o->busy = c->busy_time;
+        o->wait = c->wait_time;
+        o->idle = idle > 0.0 ? idle : 0.0; /* rounding can leave a tiny negative rest */
+        o->energy = c->energy;
+    }
+    trace_tasks(s, tr);
+    trace_transfers(s, tr);
+}
+
 int run(const Config *cfg, Result *out, FILE *event_log)
 {
+    return run_traced(cfg, out, event_log, NULL);
+}
+
+int run_traced(const Config *cfg, Result *out, FILE *event_log, RunTrace *trace)
+{
+    if (trace != NULL) {
+        memset(trace, 0, sizeof *trace);
+    }
     if (cfg == NULL || out == NULL || cfg->dag == NULL) {
         return SCHED_ERR_ARG;
     }
@@ -749,6 +839,9 @@ int run(const Config *cfg, Result *out, FILE *event_log)
     rc = sim_create(cfg, &s);
     if (rc != SCHED_OK) {
         return rc;
+    }
+    if (trace != NULL) {
+        rc = run_trace_alloc(trace, cfg->dag->v, s->n_cores, cfg->dag->e);
     }
 
     double sched_ns = 0.0;
@@ -790,6 +883,11 @@ int run(const Config *cfg, Result *out, FILE *event_log)
         SCHED_CHECK(heap_len(&s->ready) == 0 && s->n_idle == s->n_cores);
         fill_result(s, sched_ns, out);
         check_timelines(s, out->makespan);
+        if (trace != NULL) {
+            fill_trace(s, out->makespan, trace);
+        }
+    } else {
+        run_trace_free(trace);
     }
     sim_destroy(s);
     return rc;

@@ -1,0 +1,343 @@
+/*
+ * test_trace.c — run_traced(): every RunTrace field on a small graph worked out
+ * by hand, and consistency on a 40-task graph with noise. The B test doubles
+ * here keep quantities apart that would coincide with simpler ones:
+ * energy = 2 * duration, communication = 1 + bytes / 2.
+ */
+#include "sched_policies.h"
+#include "sched_trace.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            (void)fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);         \
+            failures++;                                                                            \
+        }                                                                                          \
+    } while (0)
+
+/* ---- B test doubles ---- */
+static const double diamond_w[4][2] = {{2, 3}, {3, 5}, {4, 6}, {1, 2}};
+static int use_diamond;
+
+double est_time(int task, int core)
+{
+    return use_diamond ? diamond_w[task][core] : 1.0 + (double)((task * 7 + core * 5) % 11);
+}
+double actual_time(int task, int core)
+{
+    return est_time(task, core);
+}
+double energy(int task, int core, double dur)
+{
+    (void)task;
+    (void)core;
+    return 2.0 * dur;
+}
+double comm_time(int src_core, int dst_core, double bytes)
+{
+    return src_core == dst_core ? 0.0 : 1.0 + bytes / 2.0;
+}
+double cost(const SimState *s, int task, int core)
+{
+    return sim_eft(s, task, core);
+}
+void ema_update(int task, int core, double actual)
+{
+    (void)task;
+    (void)core;
+    (void)actual;
+}
+
+/* ---- helpers ---- */
+static int same(double a, double b)
+{
+    return !(a < b) && !(b < a);
+}
+
+static int near(double a, double b)
+{
+    return fabs(a - b) <= 1e-9 * (1.0 + fabs(b));
+}
+
+static int is_zero(const RunTrace *tr)
+{
+    return tr->tasks == NULL && tr->cores == NULL && tr->transfers == NULL && tr->v == 0 &&
+           tr->n_cores == 0 && tr->e == 0;
+}
+
+/* ---- hand-computed diamond: 0 -> {1, 2} -> 3, order core 0: 0 1 3, core 1: 2 ---- */
+static int d_succ_off[5] = {0, 2, 3, 4, 4};
+static int d_succ[4] = {1, 2, 3, 3};
+static int d_pred_off[5] = {0, 0, 1, 2, 4};
+static int d_pred[4] = {0, 0, 1, 2};
+static double d_bytes[4] = {4, 10, 6, 8};
+static double d_deadline[4] = {2, 4, 0 /* set to INFINITY */, 19.5};
+static int d_core_off[3] = {0, 3, 4};
+static int d_seq[4] = {0, 1, 3, 2};
+static int d_seq_bad[4] = {1, 0, 3, 2}; /* 1 before its predecessor 0 */
+
+static Dag diamond(void)
+{
+    Dag d = {4, 4, d_succ_off, d_succ, d_pred_off, d_pred, d_bytes, NULL, NULL, NULL};
+    return d;
+}
+
+static void test_diamond(void)
+{
+    static const TaskTrace want[4] = {
+        /* ready dispatch start finish data_ready est energy lft core miss */
+        {0, 0, 0, 2, 0, 2, 4, 2, 0, 0},
+        {2, 2, 2, 5, 2, 3, 6, 4, 0, 1},
+        {2, 2, 8, 14, 8, 6, 12, 0, 1, -1},
+        {14, 14, 19, 20, 19, 1, 2, 19.5, 0, 1},
+    };
+    static const CoreTrace want_core[2] = {{6, 5, 9, 12, 1, 3}, {6, 6, 8, 12, 0, 1}};
+    static const TransferTrace want_edge[4] = {{4, 2, 2, 0, 1, 0, 0},
+                                               {10, 2, 8, 0, 2, 0, 1},
+                                               {6, 5, 5, 1, 3, 0, 0},
+                                               {8, 14, 19, 2, 3, 1, 0}};
+    Dag d = diamond();
+    d_deadline[2] = (double)INFINITY;
+    d.deadline = d_deadline;
+    StaticSchedule t = {4, 2, d_core_off, d_seq};
+    Config cfg = {&d, 1, 1, 1, 0.0, NULL, &t};
+    Result r;
+    RunTrace tr;
+    use_diamond = 1;
+    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+    CHECK(tr.v == 4 && tr.n_cores == 2 && tr.e == 4);
+    if (tr.tasks == NULL) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        const TaskTrace *g = &tr.tasks[i];
+        const TaskTrace *w = &want[i];
+        CHECK(same(g->ready, w->ready) && same(g->dispatch, w->dispatch));
+        CHECK(same(g->start, w->start) && same(g->finish, w->finish));
+        CHECK(same(g->data_ready, w->data_ready) && same(g->est, w->est));
+        CHECK(same(g->energy, w->energy) && g->core == w->core && g->miss == w->miss);
+        CHECK(i == 2 ? isinf(g->lft) : same(g->lft, w->lft));
+    }
+    for (int j = 0; j < 2; j++) {
+        const CoreTrace *g = &tr.cores[j];
+        const CoreTrace *w = &want_core[j];
+        CHECK(same(g->busy, w->busy) && same(g->wait, w->wait) && same(g->idle, w->idle));
+        CHECK(same(g->energy, w->energy) && g->is_perf == w->is_perf && g->n_tasks == w->n_tasks);
+    }
+    for (int k = 0; k < 4; k++) {
+        const TransferTrace *g = &tr.transfers[k];
+        const TransferTrace *w = &want_edge[k];
+        CHECK(same(g->bytes, w->bytes) && same(g->start, w->start) && same(g->arrive, w->arrive));
+        CHECK(g->src == w->src && g->dst == w->dst);
+        CHECK(g->src_core == w->src_core && g->dst_core == w->dst_core);
+    }
+    CHECK(same(tr.transfer_volume, 18) && tr.task_miss == 2 && tr.dag_miss == 1);
+    CHECK(same(r.makespan, 20) && r.migrations == 2 && r.deadline_miss == 2);
+    run_trace_free(&tr);
+    CHECK(is_zero(&tr));
+}
+
+/* ---- failures and edge cases leave a trace that is safe to free ---- */
+static void test_failures(void)
+{
+    Dag d = diamond();
+    StaticSchedule bad = {4, 2, d_core_off, d_seq_bad};
+    Config cfg = {&d, 1, 1, 1, 0.0, NULL, &bad};
+    Result r;
+    RunTrace tr;
+    use_diamond = 1;
+
+    memset(&tr, 0xA5, sizeof tr); /* garbage: *trace is output only */
+    CHECK(run_traced(NULL, &r, NULL, &tr) == SCHED_ERR_ARG && is_zero(&tr));
+    run_trace_free(&tr);
+    memset(&tr, 0xA5, sizeof tr);
+    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_ERR_DEADLOCK && is_zero(&tr));
+    run_trace_free(&tr);
+    run_trace_free(NULL);
+
+    /* No edges, no deadlines. */
+    static int off0[5] = {0, 0, 0, 0, 0};
+    Dag flat = {4, 0, off0, d_succ, off0, d_pred, d_bytes, NULL, NULL, NULL};
+    Config fc = {&flat, 1, 1, 1, 0.0, &sched_policy_rr, NULL};
+    CHECK(run_traced(&fc, &r, NULL, &tr) == SCHED_OK);
+    CHECK(tr.e == 0 && tr.v == 4 && same(tr.transfer_volume, 0));
+    CHECK(tr.task_miss == -1 && tr.dag_miss == -1);
+    run_trace_free(&tr);
+}
+
+/* ---- 40 tasks: edges u -> 2u+1, 2u+2, u+5 ---- */
+enum { BV = 40, BE = 3 * BV, BC = 4, LOGCAP = 16384 };
+
+static int b_succ_off[BV + 1], b_succ[BE], b_pred_off[BV + 1], b_pred[BE];
+static double b_bytes[BE], b_rank[BV];
+
+static int has_edge(int u, int w)
+{
+    return u >= 0 && u < w && w < BV && (w == 2 * u + 1 || w == 2 * u + 2 || w == u + 5);
+}
+
+static Dag big_dag(void)
+{
+    int ns = 0;
+    int np = 0;
+    for (int u = 0; u < BV; u++) {
+        b_succ_off[u] = ns;
+        b_pred_off[u] = np;
+        b_rank[u] = (double)(BV - u);
+        for (int w = 0; w < BV; w++) {
+            if (has_edge(u, w)) {
+                b_bytes[ns] = (double)(1 + ns % 9);
+                b_succ[ns++] = w;
+            }
+            if (has_edge(w, u)) {
+                b_pred[np++] = w;
+            }
+        }
+    }
+    b_succ_off[BV] = ns;
+    b_pred_off[BV] = np;
+    Dag d = {BV, ns, b_succ_off, b_succ, b_pred_off, b_pred, b_bytes, NULL, NULL, b_rank};
+    return d;
+}
+
+/* Rebuilds busy, wait and idle of each core from the task rows alone. */
+static void check_cores(const RunTrace *tr, double makespan)
+{
+    int n_total = 0;
+    for (int j = 0; j < tr->n_cores; j++) {
+        double busy = 0;
+        double wait = 0;
+        double idle = 0;
+        double en = 0;
+        double last = 0;
+        int n = 0;
+        for (;;) {
+            const TaskTrace *next = NULL;
+            for (int i = 0; i < tr->v; i++) {
+                const TaskTrace *t = &tr->tasks[i];
+                if (t->core == j && !(t->dispatch < last) &&
+                    (next == NULL || t->dispatch < next->dispatch)) {
+                    next = t;
+                }
+            }
+            if (next == NULL) {
+                break;
+            }
+            busy += next->finish - next->start;
+            wait += next->start - next->dispatch;
+            idle += next->dispatch - last;
+            en += next->energy;
+            last = next->finish;
+            n++;
+        }
+        idle += makespan - last;
+        CHECK(near(tr->cores[j].busy, busy) && near(tr->cores[j].wait, wait));
+        CHECK(near(tr->cores[j].idle, idle) && near(tr->cores[j].energy, en));
+        CHECK(tr->cores[j].n_tasks == n && !(tr->cores[j].idle < 0));
+        n_total += n;
+    }
+    CHECK(n_total == tr->v);
+}
+
+static void check_edges(const Dag *d, const RunTrace *tr, const Result *r)
+{
+    double arrive[BV] = {0};
+    double volume = 0;
+    int cross = 0;
+    for (int k = 0; k < tr->e; k++) {
+        const TransferTrace *x = &tr->transfers[k];
+        const double comm = comm_time(x->src_core, x->dst_core, x->bytes);
+        CHECK(has_edge(x->src, x->dst) && x->dst == d->succ[k]);
+        CHECK(x->src_core == tr->tasks[x->src].core && x->dst_core == tr->tasks[x->dst].core);
+        CHECK(same(x->start, tr->tasks[x->src].finish) && same(x->arrive, x->start + comm));
+        if (arrive[x->dst] < x->arrive) {
+            arrive[x->dst] = x->arrive;
+        }
+        if (x->src_core != x->dst_core) {
+            cross++;
+            volume += x->bytes;
+        }
+    }
+    CHECK(cross > 0 && cross == r->migrations && near(tr->transfer_volume, volume));
+    for (int i = 0; i < tr->v; i++) {
+        const TaskTrace *t = &tr->tasks[i];
+        CHECK(same(t->data_ready, arrive[i]));
+        CHECK(same(t->start, t->dispatch < t->data_ready ? t->data_ready : t->dispatch));
+        CHECK(!(t->dispatch < t->ready));
+    }
+}
+
+static size_t slurp(FILE *f, char *buf)
+{
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        return 0;
+    }
+    return fread(buf, 1, LOGCAP, f);
+}
+
+static void test_noisy_runs(void)
+{
+    static char la[LOGCAP];
+    static char lb[LOGCAP];
+    const Policy *pols[3] = {&sched_policy_rr, &sched_policy_eft, &sched_policy_eft_wait};
+    Dag d = big_dag();
+    use_diamond = 0;
+    for (int p = 0; p < 3; p++) {
+        for (uint64_t seed = 1; seed <= 5; seed++) {
+            Config cfg = {&d, 1, BC - 1, seed, 0.8, pols[p], NULL};
+            Result a;
+            Result b;
+            RunTrace tr;
+            FILE *fa = tmpfile();
+            FILE *fb = tmpfile();
+            CHECK(fa != NULL && fb != NULL);
+            if (fa != NULL && fb != NULL) {
+                CHECK(run(&cfg, &a, fa) == SCHED_OK);
+                CHECK(run_traced(&cfg, &b, fb, &tr) == SCHED_OK);
+                /* Tracing must not change the run. */
+                size_t na = slurp(fa, la);
+                size_t nb = slurp(fb, lb);
+                CHECK(na > 0 && na < LOGCAP && na == nb && memcmp(la, lb, na) == 0);
+                CHECK(same(a.makespan, b.makespan) && same(a.energy, b.energy));
+                CHECK(a.migrations == b.migrations && a.deadline_miss == b.deadline_miss);
+
+                double en = 0;
+                int noisy = 0;
+                for (int i = 0; i < tr.v; i++) {
+                    const TaskTrace *t = &tr.tasks[i];
+                    CHECK(same(t->est, est_time(i, t->core)));
+                    noisy += !near(t->finish - t->start, t->est);
+                    en += t->energy;
+                }
+                CHECK(noisy > BV / 2 && near(b.energy, en));
+                check_cores(&tr, b.makespan);
+                check_edges(&d, &tr, &b);
+                run_trace_free(&tr);
+            }
+            if (fa != NULL) {
+                (void)fclose(fa);
+            }
+            if (fb != NULL) {
+                (void)fclose(fb);
+            }
+        }
+    }
+}
+
+int main(void)
+{
+    test_diamond();
+    test_failures();
+    test_noisy_runs();
+    if (failures != 0) {
+        (void)fprintf(stderr, "%d check(s) failed\n", failures);
+        return 1;
+    }
+    return 0;
+}
