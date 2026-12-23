@@ -7,7 +7,7 @@
  *
  * Built with _POSIX_C_SOURCE=200809L (CMakeLists.txt) for clock_gettime.
  *
- * Semantics (assumptions pending team decisions, see README):
+ * Semantics (assumptions pending team decisions):
  *  - A dispatch reserves the core from the decision time until the task ends.
  *    Communication only delays the start (start = max(now, DAT)); it does not
  *    occupy a core.
@@ -17,6 +17,8 @@
  *  - Actual time = est_time(task, core) * bias * noise[task]; noise is a
  *    lognormal multiplier drawn per seed before the loop (src/noise.c), bias
  *    is 1.0 until B3 is decided. B's actual_time() is no longer called.
+ *  - Policies see a busy core's estimated finish (start + est_time), never the
+ *    true one. A task running past its estimate counts as finishing "now".
  *  - Waiting (dispatch -> start) and computing (start -> finish) are recorded
  *    separately (G5); busy_time counts computing only.
  *  - Table mode keeps each core's order and starts tasks as early as data
@@ -74,8 +76,8 @@ typedef struct {
 
 typedef struct {
     int busy;
-    int running; /* task id or -1 */
-    double free_at;
+    int running;      /* task id or -1 */
+    double free_at;   /* busy: ESTIMATED finish (policies read it); idle: last finish */
     double busy_time; /* computing only */
     double wait_time; /* reserved but waiting for data */
 } Core;
@@ -503,7 +505,8 @@ static int dispatch(SimState *s, int task, int core)
     SCHED_CHECK(!s->cores[core].busy);
 
     double dat = sim_data_ready(s, task, core);
-    double dur = est_time(task, core) * bias_factor(s, task, core) * s->noise[task];
+    double est = est_time(task, core);
+    double dur = est * bias_factor(s, task, core) * s->noise[task];
     if (!isfinite(dat) || !isfinite(dur) || dur < 0.0) {
         return SCHED_ERR_VALUE;
     }
@@ -534,7 +537,7 @@ static int dispatch(SimState *s, int task, int core)
     Core *c = &s->cores[core];
     c->busy = 1;
     c->running = task;
-    c->free_at = ev.time;
+    c->free_at = start + est; /* not ev.time: that would leak the noise to policies */
     c->busy_time += dur;
     c->wait_time += start - s->now;
     s->n_idle--;
@@ -665,6 +668,7 @@ static int handle_finish(SimState *s, const Event *ev, FILE *log)
     t->state = TS_DONE;
     s->cores[core].busy = 0;
     s->cores[core].running = -1;
+    s->cores[core].free_at = s->now;
     s->n_idle++;
     s->n_done++;
 

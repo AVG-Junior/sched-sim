@@ -38,7 +38,7 @@ function(sched_pending name label reason)
   set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS "${label}")
 endfunction()
 
-sched_pending(bounds_check bounds "makespan >= max(critical path, work/rate) (needs engine main loop)")
+sched_pending(bounds_check bounds "makespan >= max(critical path, work/rate) (needs a random-DAG generator from A)")
 
 # Determinism: the same engine sources built at -O0 and at -O2 must print
 # bit-identical logs and results (times in %a via SCHED_LOG_HEX). The target's

@@ -22,13 +22,16 @@ informational.
 
 ## HEFT regression (`regression_heft80`)
 
-Runs on a fixture inside `tests/test_heft_example.c` (DAG, costs, rank_u written
-out by hand) until A's reader and D's schedule table land; then only the input
-source changes. Table mode: HEFT schedule at sigma = 0 must give makespan 80 and
+Runs on the fixture in `tests/heft_fixture.c` (DAG, costs, rank_u written out by
+hand) until A's reader and D's schedule table land. Table mode: HEFT schedule at sigma = 0 must give makespan 80 and
 the per-task start/finish in `tests/expected/heft_example.txt`. Dynamic EFT must
 match `tests/expected/eft_example.log` (makespan 76), and the variant that may
-wait for a faster busy core must match `tests/expected/eft_wait_example.log` (82). Both references come from
-`tests/expected/gen_heft_examples.py`, which shares no code with the engine.
+wait for a faster busy core must match `tests/expected/eft_wait_example.log`
+(82). All three files are written by `tests/expected/gen_heft_examples.py`, which
+shares no code with the engine; rerun it instead of editing them.
+
+With sigma > 0, `sim_core_free_at` / `sim_eft` report a busy core's *estimated*
+finish; policies never see the true, noisy one.
 
 ## Determinism (`determinism`)
 

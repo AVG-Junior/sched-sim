@@ -1,11 +1,12 @@
 /*
- * test_heft_example.c — HEFT paper example (10 tasks, 3 processors), sigma = 0.
+ * test_heft_example.c — HEFT paper example (10 tasks, 3 processors).
  *
  *  - Table mode with the HEFT schedule must reproduce makespan 80 and every
  *    task's core/start/finish from tests/expected/heft_example.txt.
  *  - Dynamic EFT must reproduce tests/expected/eft_example.log exactly. Both
  *    expected files come from tests/expected/gen_heft_examples.py, which shares
  *    no code with the engine.
+ *  - With sigma > 0, policies must not see a busy core's true finish time.
  * Fixture and B test doubles: tests/heft_fixture.c.
  */
 #include "heft_fixture.h"
@@ -361,6 +362,60 @@ static void test_noise_is_shared_across_policies(void)
     CHECK(fabs(r.makespan - 80.0) > 1e-6);
 }
 
+/* Wraps EFT-wait and predicts what each core's free_at should look like from
+ * estimates alone: start + est while busy, the finish time once idle. */
+typedef struct {
+    double est_free[NC];
+    int n_busy_checks;
+} FreeAtProbe;
+
+static int near(double a, double b)
+{
+    return fabs(a - b) <= 1e-9;
+}
+
+static int free_at_select(const SimState *s, int task, void *ctx)
+{
+    FreeAtProbe *p = ctx;
+    for (int j = 0; j < NC; j++) {
+        if (sim_core_busy(s, j)) {
+            CHECK(near(sim_core_free_at(s, j), p->est_free[j]));
+            p->n_busy_checks++;
+        }
+    }
+    int core = sched_policy_eft_wait.select_core(s, task, NULL);
+    if (core >= 0) {
+        p->est_free[core] = fmax(sim_now(s), sim_data_ready(s, task, core)) + heft_w[task][core];
+    }
+    return core;
+}
+
+static void free_at_finish(const SimState *s, int task, int core, double actual, void *ctx)
+{
+    (void)task;
+    (void)actual;
+    (void)ctx;
+    CHECK(near(sim_core_free_at(s, core), sim_now(s)));
+}
+
+/* A real scheduler cannot know the noise of a running task. */
+static void test_busy_core_shows_estimate_only(void)
+{
+    Dag d = heft_make_dag(1);
+    for (uint64_t seed = 1; seed <= 5; seed++) {
+        FreeAtProbe probe;
+        memset(&probe, 0, sizeof probe);
+        Policy pol = sched_policy_eft_wait;
+        pol.select_core = free_at_select;
+        pol.on_finish = free_at_finish;
+        pol.ctx = &probe;
+        Config cfg = {&d, NC, 0, seed, 0.8, &pol, NULL};
+        Result r = {0, 0, 0, 0, 0};
+        CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+        CHECK(probe.n_busy_checks > 0);
+    }
+}
+
 int main(void)
 {
     test_table_makespan_80();
@@ -368,6 +423,7 @@ int main(void)
     test_eft_needs_rank_u();
     test_eft_wait_matches_reference();
     test_noise_is_shared_across_policies();
+    test_busy_core_shows_estimate_only();
     test_repeatable();
     test_bad_tables();
     test_table_accessors_without_table();
