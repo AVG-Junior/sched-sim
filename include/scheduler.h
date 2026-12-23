@@ -49,8 +49,12 @@ typedef struct {
 } Dag;
 
 /* ---- B provides ---- */
-double est_time(int task, int core);    /* current estimate (incl. EMA) */
-double actual_time(int task, int core); /* estimate * (1 + eps[task][core]) */
+/* Base estimate: a pure function, WITHOUT EMA correction and without noise. The
+ * engine derives the simulated actual time from it, so a learned correction in
+ * here would change the ground truth. */
+double est_time(int task, int core);
+/* To be removed, do not implement: the engine is taking over the noise. */
+double actual_time(int task, int core);
 double energy(int task, int core, double dur);
 double comm_time(int src_core, int dst_core, double bytes);
 double cost(const SimState *s, int task, int core); /* a*EFT + b*E + g*move + d*risk */
