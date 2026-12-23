@@ -21,7 +21,9 @@ typedef struct {
     double energy;     /* dynamic energy of the computing part */
     double lft;        /* Dag.deadline; INFINITY = none */
     int core;
-    int miss; /* finish > lft: 1/0; -1 = no deadline */
+    int miss;       /* finish > lft: 1/0; -1 = no deadline */
+    double est_ema; /* the scheduler's estimate at dispatch; = est without EMA */
+    double bias;    /* systematic error applied; est * bias = duration without noise */
 } TaskTrace;
 
 /* busy (computing) + wait (reserved, waiting for data) + idle = makespan. */

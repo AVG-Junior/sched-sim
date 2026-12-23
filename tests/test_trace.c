@@ -91,11 +91,11 @@ static Dag diamond(void)
 static void test_diamond(void)
 {
     static const TaskTrace want[4] = {
-        /* ready dispatch start finish data_ready est energy lft core miss */
-        {0, 0, 0, 2, 0, 2, 4, 2, 0, 0},
-        {2, 2, 2, 5, 2, 3, 6, 4, 0, 1},
-        {2, 2, 8, 14, 8, 6, 12, 0, 1, -1},
-        {14, 14, 19, 20, 19, 1, 2, 19.5, 0, 1},
+        /* ready dispatch start finish data_ready est energy lft core miss est_ema bias */
+        {0, 0, 0, 2, 0, 2, 4, 2, 0, 0, 2, 1},
+        {2, 2, 2, 5, 2, 3, 6, 4, 0, 1, 3, 1},
+        {2, 2, 8, 14, 8, 6, 12, 0, 1, -1, 6, 1},
+        {14, 14, 19, 20, 19, 1, 2, 19.5, 0, 1, 1, 1},
     };
     static const CoreTrace want_core[2] = {{6, 5, 9, 12, 1, 3}, {6, 6, 8, 12, 0, 1}};
     static const TransferTrace want_edge[4] = {{4, 2, 2, 0, 1, 0, 0},
@@ -122,6 +122,7 @@ static void test_diamond(void)
         CHECK(same(g->start, w->start) && same(g->finish, w->finish));
         CHECK(same(g->data_ready, w->data_ready) && same(g->est, w->est));
         CHECK(same(g->energy, w->energy) && g->core == w->core && g->miss == w->miss);
+        CHECK(same(g->est_ema, w->est_ema) && same(g->bias, w->bias));
         CHECK(i == 2 ? isinf(g->lft) : same(g->lft, w->lft));
     }
     for (int j = 0; j < 2; j++) {

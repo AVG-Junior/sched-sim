@@ -135,6 +135,8 @@ static void write_task_rows(Row *r, const CsvRunInfo *info, const Config *cfg, c
         cell_int_if(r, t->miss >= 0, t->miss);
         cell_time(r, t->est);
         cell_num(r, t->energy);
+        cell_time(r, t->est_ema);
+        cell_num(r, t->bias);
         end_row(r);
     }
 }
@@ -211,7 +213,7 @@ int csv_write_headers(const CsvFiles *files)
          "energy_idle,cross_core_edges,transfer_volume,task_deadline_miss,dag_deadline_miss,"
          "sched_time_us\n"),
         ("run_id,task,type,core,ready,dispatch,data_ready,start,finish,planned_start,"
-         "planned_finish,lft,miss,est,energy\n"),
+         "planned_finish,lft,miss,est,energy,est_ema,bias\n"),
         "run_id,core,kind,n_tasks,busy,wait,idle,energy_dynamic,energy_idle\n",
         "run_id,src,dst,src_core,dst_core,bytes,start,arrive\n",
     };

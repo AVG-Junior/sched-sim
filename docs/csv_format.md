@@ -52,6 +52,10 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | miss | finish 是否超過 lft（1／0）；沒有 deadline 則留空 |
 | est | 預估執行時間，不含雜訊。實際時間是 finish − start |
 | energy | 該任務的運算能耗 |
+| est_ema | 派工當下排程器採用的預估；沒開 EMA 時等於 est |
+| bias | 實際套用的系統性偏差，沒有則為 1。est × bias = 不含雜訊的真實時間 |
+
+預測誤差請用 est_ema 對 est × bias 比較；拿 finish − start 比會混入雜訊。比較不同 policy 前，先確認 bias 用的是同一張表。
 
 甘特圖：**等待段是 dispatch → start，運算段是 start → finish**。不要用 data_ready − dispatch，會得到負值。
 
@@ -104,5 +108,5 @@ run_trace_free(&tr);
 
 1. 欄名與欄位是否符合「決策整合（12/15）」。
 2. `dag_deadline_miss` 的定義：任一出口任務超過自己的 lft。
-3. `policy`／`variant` 的命名方式，是否足以區分 HEFT、PEFT 與插入版本。
+3. `policy`／`variant` 的命名方式（建議見 `docs/cost_model.md`），是否足以區分 HEFT、PEFT 與插入版本。
 4. 參數掃描設定另存一份檔案是否可行。

@@ -8,9 +8,12 @@ Usage: gen_heft_examples.py [outdir]
     the engine's event-log format (0-based ids):
       eft_example.log       idle cores only
       eft_wait_example.log  may wait for a busy core whose EFT is strictly smaller (G6)
-  - writes csv/{runs,tasks,cores,transfers}.csv for those two runs, the HEFT table
-    executed eagerly, and one failing run (docs/csv_format.md); also the sample
-    data for the GUI and the analysis scripts
+  - simulates the weighted-cost policy (docs/cost_model.md), waiting allowed:
+      weighted_example.log      beta, gamma, delta > 0
+      weighted_ema_example.log  the same kind of run with bias and EMA
+  - writes csv/{runs,tasks,cores,transfers}.csv for the two EFT runs, the HEFT table
+    executed eagerly, one failing run and the weighted EMA run (docs/csv_format.md);
+    also the sample data for the GUI and the analysis scripts
   Semantics match the engine: all events at one timestamp are handled before
   the single decision that follows (G4); deferred tasks go back afterwards.
 """
@@ -144,11 +147,69 @@ def run_table(order):
 N_PERF = 1
 TYPE = [i % 3 for i in range(V)]
 LFT = [10, 40, 30, 26, 40, 40, None, 60, 68, 80]
+# Weighted runs only: energy = POWER[core] * duration (heft_power in tests/heft_fixture.c).
+POWER = [3, 1, 1]
+# Binary fractions, so every time is exact. BIAS[type][core].
+BIAS = [[1, 1.25, 1.25], [1.25, 1.25, 2], [2, 1, 0.5]]
+
+
+def weighted(beta, gamma, delta, lam=0.0, bias=None):
+    """Weighted cost, may wait for a busy core. Same event semantics as dynamic_eft.
+    Asserts that no decision is a near tie, so rounding cannot change the result."""
+    w_mean = sum(map(sum, W)) / (V * P)
+    e_mean = sum(POWER[p] * W[i][p] for i in range(V) for p in range(P)) / (V * P)
+    d_mean = sum(E.values()) / V
+    ratio = {(k, p): 1.0 for k in set(TYPE) for p in range(P)}
+    rec, running, log = {}, {}, []   # running: core -> (task, estimated finish)
+    t_ready = {i: 0.0 for i in range(V) if not pred[i]}
+    now = 0.0
+
+    def option(i, p):
+        dat = max([rec[q]["finish"] + (E[(q, i)] if rec[q]["core"] != p else 0) for q in pred[i]], default=0)
+        est = W[i][p] * ratio[TYPE[i], p]
+        eft = max(now, dat, running[p][1] if p in running else 0) + est
+        moved = sum(E[(q, i)] for q in pred[i] if rec[q]["core"] != p)
+        late = 0 if LFT[i] is None else max(0, eft - LFT[i])
+        cost = ((eft - now) / w_mean + beta * POWER[p] * est / e_mean + gamma * moved / d_mean
+                + delta * late / w_mean)
+        return cost, p, dat, est
+
+    while True:
+        for i in sorted((i for i in t_ready if i not in rec), key=lambda i: (-prio[i], i)):
+            if len(running) == P:
+                break
+            opts = sorted(option(i, p) for p in range(P))
+            assert opts[1][0] - opts[0][0] > 1e-6, "near tie: choose other parameters"
+            _, p, dat, est = opts[0]
+            if p in running:
+                continue
+            b = bias[TYPE[i]][p] if bias else 1
+            start = max(now, dat)
+            dur = W[i][p] * b
+            rec[i] = dict(core=p, ready=t_ready[i], dispatch=now, data_ready=dat, start=start,
+                          finish=start + dur, est_ema=est, bias=b, energy=POWER[p] * dur)
+            running[p] = (i, start + est)
+            log.append(f"t={now:.3f} DISPATCH task={i} core={p} start={start:.3f} finish={start + dur:.3f}")
+        if not running:
+            break
+        now = min(rec[i]["finish"] for i, _ in running.values())
+        for i, p in sorted((i, p) for p, (i, _) in running.items() if rec[i]["finish"] == now):
+            del running[p]
+            log.append(f"t={now:.3f} FINISH task={i} core={p}")
+            observed = (rec[i]["finish"] - rec[i]["start"]) / W[i][p]
+            ratio[TYPE[i], p] = (1 - lam) * ratio[TYPE[i], p] + lam * observed
+            for j in succ[i]:
+                if all(q in rec and rec[q]["finish"] <= now for q in pred[j]):
+                    t_ready.setdefault(j, now)
+    assert len(rec) == V
+    return log, max(r["finish"] for r in rec.values()), rec
+
+
 HEADERS = {
     "runs": "run_id,dag_id,policy,variant,seed,sigma,n_p,n_e,v,e,rc,makespan,energy_dynamic,energy_idle,"
             "cross_core_edges,transfer_volume,task_deadline_miss,dag_deadline_miss,sched_time_us",
     "tasks": "run_id,task,type,core,ready,dispatch,data_ready,start,finish,planned_start,planned_finish,"
-             "lft,miss,est,energy",
+             "lft,miss,est,energy,est_ema,bias",
     "cores": "run_id,core,kind,n_tasks,busy,wait,idle,energy_dynamic,energy_idle",
     "transfers": "run_id,src,dst,src_core,dst_core,bytes,start,arrive",
 }
@@ -156,12 +217,13 @@ HEADERS = {
 
 def csv_rows(run_id, policy, variant, rec, plan=None):
     """Rows of one run; rec None = failed run (deadlock, rc -3), runs row only.
-    Test-double energy = computing time. sched_time_us is wall clock: left empty."""
+    Test-double energy = computing time unless rec says otherwise. sched_time_us is wall clock: left empty."""
     t = lambda x: "" if x is None else f"{x:.3f}"
     head = [run_id, "heft10", policy, variant, 1, 0, N_PERF, P - N_PERF, V, len(E)]
     if rec is None:
         return {"runs": [head + [-3] + [""] * 8], "tasks": [], "cores": [], "transfers": []}
     ms = max(r["finish"] for r in rec.values())
+    joule = lambda r: r.get("energy", r["finish"] - r["start"])
     miss = [None if LFT[i] is None else int(rec[i]["finish"] > LFT[i]) for i in range(V)]
     out = {"tasks": [], "cores": [], "transfers": []}
     for i in range(V):
@@ -170,7 +232,8 @@ def csv_rows(run_id, policy, variant, rec, plan=None):
         out["tasks"].append([run_id, i, TYPE[i], r["core"]]
                             + [t(r[k]) for k in ("ready", "dispatch", "data_ready", "start", "finish")]
                             + [t(ps), t(pf), t(LFT[i]), "" if miss[i] is None else miss[i],
-                               t(W[i][r["core"]]), f"{r['finish'] - r['start']:.9g}"])
+                               t(W[i][r["core"]]), f"{joule(r):.9g}",
+                               t(r.get("est_ema", W[i][r["core"]])), f"{r.get('bias', 1):.9g}"])
     for p in range(P):
         mine = sorted((r for r in rec.values() if r["core"] == p), key=lambda r: r["dispatch"])
         busy = sum(r["finish"] - r["start"] for r in mine)
@@ -181,13 +244,13 @@ def csv_rows(run_id, policy, variant, rec, plan=None):
             last = r["finish"]
         idle += ms - last
         out["cores"].append([run_id, p, "P" if p < N_PERF else "E", len(mine), t(busy), t(wait), t(idle),
-                             f"{busy:.9g}", ""])
+                             f"{sum(map(joule, mine)):.9g}", ""])
     cross = [(i, j) for (i, j) in E if rec[i]["core"] != rec[j]["core"]]
     for (i, j), c in sorted(E.items()):
         f = rec[i]["finish"]
         out["transfers"].append([run_id, i, j, rec[i]["core"], rec[j]["core"], c, t(f),
                                  t(f + c if (i, j) in cross else f)])
-    out["runs"] = [head + [0, t(ms), f"{sum(r['finish'] - r['start'] for r in rec.values()):.9g}", "",
+    out["runs"] = [head + [0, t(ms), f"{sum(map(joule, rec.values())):.9g}", "",
                            len(cross), sum(E[x] for x in cross), sum(m or 0 for m in miss),
                            int(any(miss[i] for i in range(V) if not succ[i])), ""]]
     return out
@@ -233,6 +296,13 @@ if __name__ == "__main__":
         with open(os.path.join(out, name), "w") as f:
             f.write("\n".join(log) + "\n")
         print(f"{name}: makespan {ms}")
+    wlog, wms, _ = weighted(0.5, 2, 1)
+    elog, ems, erec = weighted(1.5, 1.5, 2, 0.25, BIAS)
+    assert elog != weighted(1.5, 1.5, 2, 0.0, BIAS)[0], "the example must depend on EMA"
+    for name, log, ms in (("weighted_example.log", wlog, wms), ("weighted_ema_example.log", elog, ems)):
+        with open(os.path.join(out, name), "w") as f:
+            f.write("\n".join(log) + "\n")
+        print(f"{name}: makespan {ms}")
     order = [sorted((i for i in range(V) if core[i] == p), key=lambda i: ast[i]) for p in range(P)]
     table = run_table(order)
     assert all((table[i]["start"], table[i]["finish"]) == (ast[i], aft[i]) for i in range(V))
@@ -242,4 +312,5 @@ if __name__ == "__main__":
     write_csv(out, [csv_rows("heft-eft", "dynamic-eft", "", recs[False]),
                     csv_rows("heft-eft-wait", "dynamic-eft-wait", "", recs[True]),
                     csv_rows("heft-static", "static-heft", "", table, plan),
-                    csv_rows("heft-bad-order", "static-heft", "bad-order", bad)])
+                    csv_rows("heft-bad-order", "static-heft", "bad-order", bad),
+                    csv_rows("heft-weighted-ema", "weighted", "wait-ema", erec)])
