@@ -12,26 +12,31 @@ endif()
 
 option(SCHED_WERROR "Treat warnings as errors" ON)
 option(SCHED_CHECKS "Enable engine invariant asserts (SCHED_CHECKS=1)" OFF)
-option(SCHED_STATS "Enable deterministic op counters (SCHED_STATS=1)" OFF)
 option(SCHED_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
 
 # Shared warning / sanitizer flags, applied to every target via sched_flags.
 add_library(sched_flags INTERFACE)
 target_compile_options(sched_flags INTERFACE
-  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wfloat-equal)
+  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wfloat-equal
+  # An interface function defined without its header compiles even with a wrong
+  # signature; these two turn that into an error.
+  -Wmissing-prototypes -Wstrict-prototypes
+  -Wformat=2 -Wvla
+  "$<$<C_COMPILER_ID:GNU>:-Wduplicated-cond;-Wlogical-op;-Wdouble-promotion>"
+  # No fused multiply-add: clang would round differently from gcc where the CPU has it.
+  -ffp-contract=off)
 if(SCHED_WERROR)
   target_compile_options(sched_flags INTERFACE -Werror)
 endif()
 if(SCHED_CHECKS)
   target_compile_definitions(sched_flags INTERFACE SCHED_CHECKS=1)
 endif()
-if(SCHED_STATS)
-  target_compile_definitions(sched_flags INTERFACE SCHED_STATS=1)
-endif()
 if(SCHED_SANITIZE)
+  # The two float checks are not part of `undefined`.
+  set(SCHED_SAN -fsanitize=address,undefined,float-cast-overflow,float-divide-by-zero)
   target_compile_options(sched_flags INTERFACE
-    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
-  target_link_options(sched_flags INTERFACE -fsanitize=address,undefined)
+    ${SCHED_SAN} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  target_link_options(sched_flags INTERFACE ${SCHED_SAN})
 endif()
 
 set(SCHED_ENGINE_SOURCES

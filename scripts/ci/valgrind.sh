@@ -12,7 +12,7 @@ for exe in "$build"/tests/test_*; do
     fi
     count=$((count + 1))
     echo "== valgrind: $exe"
-    valgrind --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all \
+    valgrind --leak-check=full --track-origins=yes --show-leak-kinds=all --errors-for-leak-kinds=all \
         --error-exitcode=99 --quiet "$exe" || status=1
 done
 if [ "$count" -eq 0 ]; then

@@ -1,8 +1,9 @@
 name: ci
 
 on:
+  # Every base branch: a PR stacked on another PR gets the same checks. Only main's
+  # ruleset requires ci-gate, so a stacked PR can still be merged while red.
   pull_request:
-    branches: [main]
     # labeled/unlabeled: interface-guard reads PR labels, so re-run when they change
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
@@ -17,40 +18,49 @@ concurrency:
   # Only PR runs are superseded; every push to main runs to completion.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# `shell: bash` runs with pipefail; the default does not. `grep .` in the file lists
+# fails on an empty list, which the linters would accept.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   format-lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - name: Install clang tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format-18 clang-tidy-18
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Tool versions (preinstalled on the runner image)
+        run: clang-format-18 --version && clang-tidy-18 --version
       - name: clang-format
         run: |
-          git ls-files '*.c' '*.h' | xargs clang-format-18 --dry-run -Werror
+          git ls-files '*.c' '*.h' | grep . | xargs clang-format-18 --dry-run -Werror
       - name: clang-tidy
         run: |
-          cmake -B build-tidy -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug \
-            -DSCHED_CHECKS=ON -DSCHED_STATS=ON
-          git ls-files 'src/*.c' 'tests/*.c' | xargs clang-tidy-18 -p build-tidy --quiet
+          cmake -B build-tidy -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug -DSCHED_CHECKS=ON
+          git ls-files 'src/*.c' 'stubs/*.c' 'tests/*.c' | grep . | xargs clang-tidy-18 -p build-tidy --quiet
 
   script-lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      ACTIONLINT_VERSION: 1.7.7
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: shellcheck
-        run: git ls-files '*.sh' | xargs shellcheck
+        run: git ls-files '*.sh' | grep . | xargs shellcheck
       - name: actionlint
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/download-actionlint.bash" \
-            "https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash"
-          bash "$RUNNER_TEMP/download-actionlint.bash" "$ACTIONLINT_VERSION" "$RUNNER_TEMP"
+          tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tgz}"
+          echo "${ACTIONLINT_SHA256}  ${tgz}" | sha256sum --check
+          tar -xzf "$tgz" actionlint
+          cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/actionlint" -color
+      - name: Expected files match their generator scripts
+        run: scripts/ci/check_expected.sh
 
   build-test:
     name: build-test (${{ matrix.cc }}, ${{ matrix.type }})
@@ -62,7 +72,7 @@ jobs:
         cc: [gcc, clang]
         type: [Debug, Release]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Configure
         run: >
           cmake -B build
@@ -78,13 +88,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Configure (ASan + UBSan + invariants)
         run: >
           cmake -B build
           -DCMAKE_C_COMPILER=gcc
           -DCMAKE_BUILD_TYPE=Debug
-          -DSCHED_CHECKS=ON -DSCHED_STATS=ON -DSCHED_SANITIZE=ON
+          -DSCHED_CHECKS=ON -DSCHED_SANITIZE=ON
       - run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 60 -j
@@ -93,7 +103,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install valgrind
         run: |
           sudo apt-get update
@@ -110,7 +120,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: No malloc/free in engine main loop
@@ -130,7 +140,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: cmake -B build -DCMAKE_C_COMPILER=gcc -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build -j
       - run: scripts/ci/perf_report.sh build

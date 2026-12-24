@@ -10,12 +10,12 @@ cmake -B build -DSCHED_CHECKS=ON && cmake --build build -j && ctest --test-dir b
 ```
 
 Options: `SCHED_SANITIZE=ON` (ASan+UBSan), `SCHED_CHECKS=ON` (invariant asserts),
-`SCHED_STATS=ON` (deterministic op counters), `SCHED_WERROR=OFF`.
+`SCHED_WERROR=OFF`.
 
 ## CI (`.github/workflows/ci.yml`)
 
 Required status check: **`ci-gate`**, which aggregates `format-lint`, `script-lint`
-(shellcheck + actionlint), `build-test` (gcc/clang; Debug with checks, Release
+(shellcheck, actionlint, expected files against their scripts), `build-test` (gcc/clang; Debug with checks, Release
 without), `sanitizers`, `valgrind`, `interface-guard`.
 No wall-clock threshold gates a PR; `perf-report` runs on `main` only and is
 informational.
@@ -28,7 +28,8 @@ the per-task start/finish in `tests/expected/heft_example.txt`. Dynamic EFT must
 match `tests/expected/eft_example.log` (makespan 76), and the variant that may
 wait for a faster busy core must match `tests/expected/eft_wait_example.log`
 (82). Those files are written by `tests/expected/gen_heft_examples.py`, which
-shares no code with the engine; rerun it instead of editing them.
+shares no code with the engine; rerun it instead of editing them
+(`scripts/ci/check_expected.sh` fails on any difference).
 
 With sigma > 0, `sim_core_free_at` / `sim_eft` report a busy core's *estimated*
 finish; policies never see the true, noisy one.
@@ -56,6 +57,10 @@ sigmas, printing times in `%a`. The engine is built twice from the same sources
 comes from one Z table per seed (`src/noise.c`), shared by all policies and
 sigmas; `noise` unit tests check the PRNG against independent reference values.
 
+With sigma > 0, results are bit-identical only for the same libm on a CPU with the
+same features: glibc picks its `exp`/`log` code by CPU, and the last bit can differ.
+Run one experiment on one machine.
+
 ## Pending gates
 
 Tests that report "Skipped" in ctest are placeholders waiting on a dependency.
@@ -64,4 +69,3 @@ Replace each when it lands and add the matching CI job:
 | Test | Waiting on |
 | --- | --- |
 | `bounds_check` | random-DAG batch over all policies (needs a random-DAG generator from A) |
-| op-count gate (`tests/expected/perf_counts.txt`) | engine + `SCHED_STATS` counters |
