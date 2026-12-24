@@ -41,6 +41,14 @@ target_link_libraries(test_weighted PRIVATE schedsim sched_flags)
 add_test(NAME weighted COMMAND test_weighted)
 set_tests_properties(weighted PROPERTIES LABELS "unit")
 
+# --wrap replaces the allocation calls made by our own objects, not those in libc.
+add_executable(test_alloc test_alloc.c)
+target_link_libraries(test_alloc PRIVATE schedsim sched_flags)
+target_link_options(test_alloc PRIVATE
+  "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free")
+add_test(NAME alloc COMMAND test_alloc)
+set_tests_properties(alloc PROPERTIES LABELS "unit")
+
 add_executable(test_csv test_csv.c)
 target_link_libraries(test_csv PRIVATE heft_fixture schedsim sched_flags)
 target_compile_definitions(test_csv PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/expected")
