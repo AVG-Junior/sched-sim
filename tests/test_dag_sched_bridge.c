@@ -159,10 +159,53 @@ static void test_random_heft_dag_on_heterogeneous_cores(void)
     dag_destroy(dag);
 }
 
+/* sigma = 0: no schedule beats the critical path or perfectly shared minimum work. */
+static void test_makespan_lower_bounds(void)
+{
+    static const double ccrs[3] = {0.1, 1.0, 5.0};
+    enum { N_GRAPHS = 60, N_P = 2, N_E = 4 };
+    for (int k = 0; k < N_GRAPHS; k++) {
+        DAGStatus st = DAG_OK;
+        DagHeftRandomConfig hcfg = dag_heft_random_config_default();
+        hcfg.num_tasks = 10 + (3 * k);
+        hcfg.num_core_types = 2;
+        hcfg.ccr = ccrs[k % 3];
+        hcfg.seed = 1000 + (uint64_t)k;
+        DAG *dag = dag_gen_heft_random(&hcfg, &st);
+        DagCsr *csr = (dag != NULL) ? dag_export_csr(dag, true, 1.0, &st) : NULL;
+        CHECK(csr != NULL);
+        if (csr == NULL) {
+            dag_destroy(dag);
+            return;
+        }
+
+        double min_work = 0.0;
+        for (int i = 0; i < csr->v; i++) {
+            const double *w = &csr->exec_cost[(size_t)i * 2];
+            min_work += fmin(w[0], w[1]);
+        }
+        const double bound = fmax(csr->cp_min, min_work / (double)(N_P + N_E));
+
+        Dag sched_dag;
+        dag_csr_bind_sched_dag(csr, &sched_dag);
+        g_csr = csr;
+        g_n_p = N_P;
+        Config cfg = {&sched_dag, N_P, N_E, 1, 0.0, &sched_policy_rr, NULL};
+        Result res = {0, 0, 0, 0, 0};
+        CHECK(run(&cfg, &res, NULL) == SCHED_OK);
+        CHECK(res.makespan >= bound * (1.0 - 1e-9));
+
+        g_csr = NULL;
+        dag_csr_destroy(csr);
+        dag_destroy(dag);
+    }
+}
+
 int main(void)
 {
     test_heft_file_with_engine_rr();
     test_random_heft_dag_on_heterogeneous_cores();
+    test_makespan_lower_bounds();
     if (failures != 0) {
         (void)fprintf(stderr, "test_dag_sched_bridge: %d check(s) failed\n", failures);
         return 1;

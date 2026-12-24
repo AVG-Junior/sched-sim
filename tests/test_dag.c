@@ -168,6 +168,9 @@ static int test_heft_golden_example(void)
         CHECK(dag->nodes[i].rank_computed);
         CHECK_NEAR(dag->nodes[i].rank_u, expected_rank[i], 1e-6);
     }
+    /* n3 and n4 tie on paper; a last-bit difference would reverse their dispatch order. */
+    CHECK(!(dag->nodes[2].rank_u < dag->nodes[3].rank_u));
+    CHECK(!(dag->nodes[2].rank_u > dag->nodes[3].rank_u));
 
     DagStats stats;
     CHECK(dag_compute_stats(dag, 1.0, &stats) == DAG_OK);
@@ -283,6 +286,49 @@ static int test_round_trip_io(void)
     CHECK(st == DAG_ERR_CYCLE);
     (void)remove(bad_path);
 
+    return 0;
+}
+
+static int test_bad_files(void)
+{
+    static const struct {
+        const char *body;
+        DAGStatus want;
+    } cases[] = {
+        {"", DAG_ERR_FORMAT},
+        {"TASKS 1\nCORES 1\nT 0 0 1 -1 1\n", DAG_ERR_FORMAT}, /* no DAG_FORMAT */
+        {"DAG_FORMAT 1.0\nTASKS 1x\nCORES 1\nT 0 0 1 -1 1\n", DAG_ERR_FORMAT},
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 2\nT 0 0 1 -1 1\n", DAG_ERR_FORMAT}, /* cost missing */
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 0 0 1 -1 abc\n", DAG_ERR_FORMAT},
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 0 0 1 -1 nan\n", DAG_ERR_FORMAT},
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 0 0 1 -1 1 9\n", DAG_ERR_FORMAT}, /* extra token */
+        {"DAG_FORMAT 1.0\nTASKS 2\nCORES 1\nT 0 0 1 -1 1\n", DAG_ERR_FORMAT},   /* task missing */
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 0 0 1 -1 1\nT 0 0 1 -1 1\n", DAG_ERR_FORMAT},
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 1 0 1 -1 1\n", DAG_ERR_OUT_OF_RANGE},
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 0 0 1 -1 1\nE 0 0 5\n", DAG_ERR_SELF_LOOP},
+        {"DAG_FORMAT 1.0\nTASKS 1\nCORES 1\nT 0 0 1 -1 1\nE 0 3 5\n", DAG_ERR_OUT_OF_RANGE},
+        {"DAG_FORMAT 1.0\nTASKS 2\nCORES 1\nT 0 0 1 -1 1\nT 1 0 1 -1 1\nE 0 1 5\nE 0 1 5\n",
+         DAG_ERR_DUPLICATE_EDGE},
+    };
+    const char *path = "test_tmp_malformed.dag";
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+        FILE *fp = fopen(path, "w");
+        CHECK(fp != NULL);
+        (void)fputs(cases[k].body, fp);
+        (void)fclose(fp);
+        DAGStatus st = DAG_OK;
+        DAG *dag = dag_load_file(path, &st);
+        (void)remove(path);
+        if (dag != NULL || st != cases[k].want) {
+            (void)fprintf(stderr, "  bad file case %zu: got %s\n", k, dag_status_str(st));
+        }
+        CHECK(dag == NULL);
+        CHECK(st == cases[k].want);
+    }
+
+    DAGStatus st = DAG_OK;
+    CHECK(dag_load_file("test_tmp_no_such_file.dag", &st) == NULL);
+    CHECK(st == DAG_ERR_IO);
     return 0;
 }
 
@@ -562,8 +608,17 @@ static int test_heft_random_and_comm_extensions(void)
     CHECK(dag_compute_stats(g1, hcfg.comm_bandwidth, &stats) == DAG_OK);
     double graph_d = 1.5 * stats.cp_min;
     CHECK(dag_assign_deadlines_proportional(g1, graph_d) == DAG_OK);
+    double max_rank = 0.0;
+    for (int i = 0; i < g1->num_tasks; ++i) {
+        max_rank = fmax(max_rank, g1->nodes[i].rank_u);
+    }
     for (int i = 0; i < g1->num_tasks; ++i) {
         CHECK(g1->nodes[i].deadline > 0.0 && g1->nodes[i].deadline <= graph_d + 1e-9);
+        /* LFT(i) = D * (1 - (rank_u(i) - w(i)) / max rank), w weighted by 2P + 4E like rank_u. */
+        const double *w = g1->nodes[i].exec_cost;
+        double w_bar = (2.0 * w[0] + 4.0 * w[1]) / 6.0;
+        CHECK_NEAR(g1->nodes[i].deadline,
+                   graph_d * (1.0 - (g1->nodes[i].rank_u - w_bar) / max_rank), 1e-6);
     }
 
     DagCsr *csr = dag_export_csr(g1, false, hcfg.comm_bandwidth, &st);
@@ -596,6 +651,7 @@ int main(void)
     run_test("test_heft_golden_example", test_heft_golden_example);
     run_test("test_edge_validation_and_cycles", test_edge_validation_and_cycles);
     run_test("test_round_trip_io", test_round_trip_io);
+    run_test("test_bad_files", test_bad_files);
     run_test("test_random_determinism_and_virtual", test_random_determinism_and_virtual);
     run_test("test_gaussian_and_fft", test_gaussian_and_fft);
     run_test("test_large_scale_10k", test_large_scale_10k);

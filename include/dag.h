@@ -62,6 +62,7 @@ typedef struct TaskNode {
     AdjEdge *pred_tail;
 
     double rank_u;
+    double rank_avg_cost; /**< Mean execution cost used for rank_u (set with rank_u). */
     bool rank_computed;
 } TaskNode;
 

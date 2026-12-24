@@ -67,6 +67,8 @@ DAGStatus dag_compute_rank_u(DAG *dag, double comm_bandwidth);
 
 /**
  * Compute upward rank (rank_u) with full B6 / physical-core weighting options.
+ * Results are rounded to about 12 significant digits of the largest rank, so ranks that
+ * are equal on paper (HEFT example: n3 = n4 = 80) also compare equal as doubles.
  */
 DAGStatus dag_compute_rank_u_ex(DAG *dag, const DagRankConfig *cfg);
 
@@ -74,6 +76,7 @@ DAGStatus dag_compute_rank_u_ex(DAG *dag, const DagRankConfig *cfg);
  * Assign positive monotonic per-task deadlines scaled from a graph-level deadline
  * D (> 0) using rank_u proportions:
  *   deadline(i) = D * (max_rank - (rank_u(i) - avg_w(i))) / max_rank
+ * avg_w is the same mean that rank_u was computed with (core_counts included).
  * Requires valid rank_u (computes with default config bw=1.0 if missing).
  */
 DAGStatus dag_assign_deadlines_proportional(DAG *dag, double graph_deadline);

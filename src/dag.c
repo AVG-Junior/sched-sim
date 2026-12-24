@@ -121,6 +121,7 @@ DAGStatus dag_set_task(DAG *dag, int id, TaskClass task_class, double workload, 
     node->deadline = deadline;
     node->rank_computed = false;
     node->rank_u = 0.0;
+    node->rank_avg_cost = 0.0;
 
     if (exec_costs != NULL) {
         for (int c = 0; c < dag->num_core_types; ++c) {

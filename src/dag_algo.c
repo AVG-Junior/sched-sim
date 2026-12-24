@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #define DAG_RANK_RECURSION_SAFE_LIMIT 1024
+#define DAG_RANK_KEEP_BITS 40
 
 DagRankConfig dag_rank_config_default(double comm_bandwidth)
 {
@@ -132,8 +133,33 @@ static double rank_u_memo(DAG *dag, int u, const DagRankConfig *cfg)
     }
 
     node->rank_u = w_bar + best_succ;
+    node->rank_avg_cost = w_bar;
     node->rank_computed = true;
     return node->rank_u;
+}
+
+/*
+ * Drop the last bits of every rank_u, where summation error lives. Without this the
+ * HEFT example yields n3 = 79.99999999999999 and n4 = 80.0, which reverses their
+ * dispatch order. Must run once after all ranks are known: rounding inside the
+ * recursion would add up along a path. The step scales with the largest rank, so the
+ * result does not depend on the time unit.
+ */
+static void round_ranks(DAG *dag)
+{
+    double max_rank = 0.0;
+    for (int i = 0; i < dag->num_tasks; ++i) {
+        max_rank = fmax(max_rank, dag->nodes[i].rank_u);
+    }
+    if (max_rank <= 0.0 || !isfinite(max_rank)) {
+        return;
+    }
+    int exponent = 0;
+    (void)frexp(max_rank, &exponent);
+    int shift = DAG_RANK_KEEP_BITS - exponent;
+    for (int i = 0; i < dag->num_tasks; ++i) {
+        dag->nodes[i].rank_u = ldexp(nearbyint(ldexp(dag->nodes[i].rank_u, shift)), -shift);
+    }
 }
 
 DAGStatus dag_compute_rank_u_ex(DAG *dag, const DagRankConfig *cfg)
@@ -187,6 +213,7 @@ DAGStatus dag_compute_rank_u_ex(DAG *dag, const DagRankConfig *cfg)
             (void)rank_u_memo(dag, dag->topo_order[k], cfg);
         }
     }
+    round_ranks(dag);
 
     return DAG_OK;
 }
@@ -230,7 +257,7 @@ DAGStatus dag_assign_deadlines_proportional(DAG *dag, double graph_deadline)
         if (max_rank <= 0.0 || node->out_degree == 0) {
             node->deadline = graph_deadline;
         } else {
-            double rem_after = node->rank_u - dag_avg_exec_cost(dag, i);
+            double rem_after = node->rank_u - node->rank_avg_cost;
             if (rem_after < 0.0) {
                 rem_after = 0.0;
             }

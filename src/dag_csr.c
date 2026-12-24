@@ -242,6 +242,8 @@ DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status)
         }
         if (csr->rank_u != NULL) {
             dag->nodes[i].rank_u = csr->rank_u[i];
+            /* CSR does not carry the rank weights; assume equal core-type weights. */
+            dag->nodes[i].rank_avg_cost = dag_avg_exec_cost(dag, i);
             dag->nodes[i].rank_computed = true;
         }
     }
