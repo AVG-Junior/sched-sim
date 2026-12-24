@@ -28,13 +28,16 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | makespan | 最後一個任務的完成時間 |
 | energy_dynamic | 運算能耗總和（單位依 B 的 `energy()`） |
 | energy_idle | 閒置能耗。**目前留空**，等 B 的閒置功率 |
-| cross_core_edges | 兩端在不同核心的邊數（即 `Result.migrations`） |
+| cross_core_edges | 兩端在不同核心的邊數（即 `Result.migrations`），包含 0 bytes 的邊 |
 | transfer_volume | 上述邊的資料量總和 |
 | task_deadline_miss | 超時的任務數；沒有任何 deadline 時留空。分母是 tasks 中 `lft` 非空的列數 |
 | dag_deadline_miss | 任一出口任務超時 = 1，否則 0；出口任務都沒有 deadline 時留空 |
 | sched_time_us | 排程決策的實際耗時（牆鐘），每次執行都不同，不可拿來比對。範例檔中留空 |
 
 失敗的 run（`rc` 不為 0）只有這一列，指標留空，其他三份檔沒有對應的列。
+
+- `sched_time_us` 包含選核、派工，以及期間呼叫的 `est_time()`、`energy()`、`comm_time()`；**不含** `priority()`，也不含照表執行前的離線排程時間。比較排程負擔時，HEFT／PEFT 的離線時間要由 D 另外加上。
+- 若 DAG 有虛擬入口／出口（時間 0、邊 0 bytes），它們會計入 v、e、cross_core_edges 與超時的分母。要排除時，在 transfers 篩選 `bytes > 0`（也會排除真正的 0 bytes 相依邊），或改用 transfer_volume。
 
 ## tasks.csv（每任務一列）
 
@@ -89,7 +92,7 @@ busy + wait + idle = makespan。閒置能耗的時間是 makespan − busy，也
 
 ## 數值精度
 
-各時間分別四捨五入到 0.001，因此從 CSV 重算 busy + wait + idle 與 makespan 最多差 0.002。判斷是否超時請用 `miss`，不要自己比較 finish 與 lft。
+各時間分別四捨五入到 0.001，因此從 CSV 重算 busy + wait + idle 與 makespan 最多差 0.002。判斷是否超時請用 `miss`，不要自己比較 finish 與 lft：finish 超過 lft ＋ 10⁻⁹ × makespan 才算超時，避免剛好準時的任務因浮點捨入被誤判。
 
 ## C 端用法
 

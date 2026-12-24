@@ -13,7 +13,8 @@
  *    occupy a core.
  *  - `migrations` counts DAG edges whose endpoints ran on different cores.
  *  - All events with the same timestamp are handled first, then the decision
- *    loop runs once (G4).
+ *    loop runs once (G4). Timestamps must be exactly equal: 0.1 + 0.2 and 0.3
+ *    are two events.
  *  - Actual time = est_time(task, core) * bias * noise[task]; noise is a
  *    lognormal multiplier drawn per seed before the loop (src/noise.c), bias
  *    comes from RunOptions (1.0 without one). B's actual_time(), cost() and
@@ -375,11 +376,19 @@ static int validate(const Config *cfg)
     if (!(cfg->sigma >= 0.0) || !isfinite(cfg->sigma)) {
         return SCHED_ERR_ARG;
     }
+    for (int i = 0; d->deadline != NULL && i < d->v; i++) {
+        if (isnan(d->deadline[i]) || d->deadline[i] <= -(double)INFINITY) {
+            return SCHED_ERR_ARG; /* +INFINITY = this task has no deadline */
+        }
+    }
     if (cfg->table != NULL) {
         return validate_table(cfg);
     }
     if (cfg->policy == NULL || cfg->policy->priority == NULL || cfg->policy->select_core == NULL) {
         return SCHED_ERR_ARG;
+    }
+    if (cfg->policy->select_core == sched_policy_table.select_core) {
+        return SCHED_ERR_ARG; /* forgotten table: would run one task at a time */
     }
     return sched_is_weighted(cfg->policy) ? sched_cost_check(cfg->policy->ctx) : SCHED_OK;
 }
@@ -630,6 +639,22 @@ static double bias_factor(const SimState *s, int task, int core)
     return s->bias != NULL ? s->bias[type_core(s, task, core)] : 1.0;
 }
 
+/* NaN would drop out of sim_data_ready()'s maximum and count as no delay. */
+static int comm_ok(const SimState *s, int task, int core)
+{
+    const Dag *d = s->dag;
+    for (int k = d->pred_off[task]; k < d->pred_off[task + 1]; k++) {
+        int from = s->ts[d->pred[k]].core;
+        if (from != core) {
+            double c = comm_time(from, core, s->pred_bytes[k]);
+            if (!isfinite(c) || c < 0.0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 static int dispatch(SimState *s, int task, int core)
 {
     TaskState *t = &s->ts[task];
@@ -641,7 +666,8 @@ static int dispatch(SimState *s, int task, int core)
     double est_ema = sim_est(s, task, core);
     double bias = bias_factor(s, task, core);
     double dur = est * bias * s->noise[task];
-    if (!isfinite(dat) || !isfinite(dur) || dur < 0.0 || !isfinite(est_ema)) {
+    if (!isfinite(dat) || !comm_ok(s, task, core) || !isfinite(dur) || dur < 0.0 ||
+        !isfinite(est_ema)) {
         return SCHED_ERR_VALUE;
     }
     double en = energy(task, core, dur);
@@ -867,6 +893,13 @@ static void check_timelines(const SimState *s, double makespan)
 
 /* ---------- entry point ---------- */
 
+/* LFT = D * ratio rounds differently from summed finish times, so a task that is
+ * exactly on time needs a tolerance; both errors scale with the whole schedule. */
+static int is_late(double finish, double lft, double makespan)
+{
+    return lft + 1e-9 * makespan < finish;
+}
+
 static void fill_result(const SimState *s, double sched_ns, Result *out)
 {
     const Dag *d = s->dag;
@@ -877,9 +910,9 @@ static void fill_result(const SimState *s, double sched_ns, Result *out)
         if (makespan < f) {
             makespan = f;
         }
-        if (d->deadline != NULL && d->deadline[i] < f) {
-            miss++;
-        }
+    }
+    for (int i = 0; d->deadline != NULL && i < d->v; i++) {
+        miss += is_late(s->ts[i].act_finish, d->deadline[i], makespan);
     }
     out->makespan = makespan;
     out->energy = s->energy;
@@ -888,7 +921,7 @@ static void fill_result(const SimState *s, double sched_ns, Result *out)
     out->deadline_miss = miss;
 }
 
-static void trace_tasks(const SimState *s, RunTrace *tr)
+static void trace_tasks(const SimState *s, double makespan, RunTrace *tr)
 {
     const Dag *d = s->dag;
     tr->task_miss = -1;
@@ -916,7 +949,7 @@ static void trace_tasks(const SimState *s, RunTrace *tr)
             continue;
         }
         o->lft = d->deadline[i];
-        o->miss = o->lft < o->finish;
+        o->miss = is_late(o->finish, o->lft, makespan);
         tr->task_miss = (tr->task_miss < 0 ? 0 : tr->task_miss) + o->miss;
         if (d->succ_off[i] == d->succ_off[i + 1] && tr->dag_miss < o->miss) {
             tr->dag_miss = o->miss;
@@ -962,7 +995,7 @@ static void fill_trace(const SimState *s, double makespan, RunTrace *tr)
         o->idle = idle > 0.0 ? idle : 0.0; /* rounding can leave a tiny negative rest */
         o->energy = c->energy;
     }
-    trace_tasks(s, tr);
+    trace_tasks(s, makespan, tr);
     trace_transfers(s, tr);
 }
 

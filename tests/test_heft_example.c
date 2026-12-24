@@ -426,6 +426,32 @@ static void test_busy_core_shows_estimate_only(void)
     }
 }
 
+/* Static schedules must get the same bias as the dynamic policies; EMA changes
+ * only what the scheduler believes, so it must not move a table run. */
+static void test_table_with_bias(void)
+{
+    Dag d = heft_make_dag(0);
+    d.task_type = heft_type;
+    StaticSchedule t = heft_make_table();
+    Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
+    double makespan[2] = {0, 0};
+    for (int ema = 0; ema <= 1; ema++) {
+        const RunOptions opts = {ema ? 0.25 : 0, heft_bias, HEFT_NTYPES};
+        Result r = {0, 0, 0, 0, 0};
+        RunTrace tr;
+        CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
+        CHECK(tr.v == NT);
+        for (int i = 0; i < tr.v; i++) {
+            const TaskTrace *x = &tr.tasks[i];
+            const double b = heft_bias[heft_type[i] * NC + x->core];
+            CHECK(near(x->bias, b) && near(x->finish - x->start, heft_w[i][x->core] * b));
+        }
+        run_trace_free(&tr);
+        makespan[ema] = r.makespan;
+    }
+    CHECK(fabs(makespan[0] - 80.0) > 1.0 && near(makespan[0], makespan[1]));
+}
+
 /* Types, deadlines and unequal power, so that every cost term matters. */
 static void test_weighted_matches_reference(void)
 {
@@ -463,6 +489,7 @@ int main(void)
     test_eft_wait_matches_reference();
     test_noise_is_shared_across_policies();
     test_busy_core_shows_estimate_only();
+    test_table_with_bias();
     test_weighted_matches_reference();
     test_repeatable();
     test_bad_tables();

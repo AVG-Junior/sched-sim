@@ -224,7 +224,7 @@ def csv_rows(run_id, policy, variant, rec, plan=None):
         return {"runs": [head + [-3] + [""] * 8], "tasks": [], "cores": [], "transfers": []}
     ms = max(r["finish"] for r in rec.values())
     joule = lambda r: r.get("energy", r["finish"] - r["start"])
-    miss = [None if LFT[i] is None else int(rec[i]["finish"] > LFT[i]) for i in range(V)]
+    miss = [None if LFT[i] is None else int(rec[i]["finish"] > LFT[i] + 1e-9 * ms) for i in range(V)]
     out = {"tasks": [], "cores": [], "transfers": []}
     for i in range(V):
         r = rec[i]

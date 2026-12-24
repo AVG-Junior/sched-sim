@@ -77,6 +77,8 @@ int main(void)
             }
             Config tc = {&d, HEFT_NC, 0, seeds[si], sigmas[gi], NULL, &t};
             bad |= dump("static-table", &tc, NULL);
+            tc.dag = &typed;
+            bad |= dump("static-table-bias", &tc, &ema);
             Config wc = {&typed, HEFT_NC, 0, seeds[si], sigmas[gi], &weighted, NULL};
             bad |= dump("weighted", &wc, NULL);
             bad |= dump("weighted-ema", &wc, &ema);
