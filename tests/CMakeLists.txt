@@ -55,15 +55,13 @@ target_compile_definitions(test_csv PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_
 add_test(NAME regression_csv COMMAND test_csv)
 set_tests_properties(regression_csv PROPERTIES LABELS "regression")
 
-# Pending acceptance tests. They exit 77 => reported as "Skipped" (visible in
-# ctest output), never as a silent pass. Replace each with the real test when
-# its dependency lands (see README "Pending gates").
-function(sched_pending name label reason)
-  add_test(NAME ${name} COMMAND sh -c "echo 'PENDING: ${reason}'; exit 77")
-  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS "${label}")
-endfunction()
-
-sched_pending(bounds_check bounds "makespan >= max(critical path, work/rate) (needs a random-DAG generator from A)")
+# Properties of any schedule, on random graphs; replaces the former bounds_check.
+add_executable(prop_sched prop_sched.c validate.c)
+target_include_directories(prop_sched PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(prop_sched PRIVATE schedsim sched_flags)
+add_test(NAME properties COMMAND prop_sched)
+add_test(NAME properties_large COMMAND prop_sched large 10000)
+set_tests_properties(properties properties_large PROPERTIES LABELS "simulation")
 
 # Determinism: the same engine sources built at -O0 and at -O2 must print
 # bit-identical logs and results (times in %a via SCHED_LOG_HEX). The target's

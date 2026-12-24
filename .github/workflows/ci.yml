@@ -81,8 +81,18 @@ jobs:
           -DSCHED_CHECKS=${{ matrix.type == 'Debug' && 'ON' || 'OFF' }}
       - name: Build
         run: cmake --build build -j
+      - name: Every test is registered and none can be skipped
+        run: scripts/ci/check_tests.py build
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 60 -j
+
+  compiler-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: gcc and clang give the same bits
+        run: scripts/ci/compare_compilers.sh "$RUNNER_TEMP/parity"
 
   sanitizers:
     runs-on: ubuntu-24.04
@@ -148,7 +158,8 @@ jobs:
   # The only required status check. Add new jobs to `needs`.
   ci-gate:
     if: always()
-    needs: [format-lint, script-lint, build-test, sanitizers, valgrind, interface-guard]
+    needs:
+      [format-lint, script-lint, build-test, compiler-parity, sanitizers, valgrind, interface-guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
