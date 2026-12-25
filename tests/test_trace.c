@@ -402,10 +402,40 @@ static void test_overflow(void)
     flat.v = 2;
     CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
     flat.v = BV;
+    /* Task 0 ends at 1e308; task 1 is short but estimated at 8e307. */
+    static int types[2] = {0, 1};
+    static const double by_type[2] = {10, 1e-300};
+    const RunOptions two = {0, by_type, 2};
+    time_scale = 1e307;
+    flat.v = 2;
+    flat.task_type = types;
+    CHECK(run_with(&cfg, &two, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
+    flat.v = BV;
+    time_scale = 1;
     power = 1e307;
     CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
     power = 2;
     CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+}
+
+/* Checked even when both ends of the edge share a core and nothing is sent. */
+static void test_bad_bytes(void)
+{
+    static const double bad[3] = {-1, (double)NAN, (double)INFINITY};
+    double bytes[4] = {1, 1, 1, 1};
+    Dag d = diamond();
+    d.edge_data = bytes;
+    Config cfg = {&d, 1, 0, 1, 0.0, &sched_policy_rr, NULL};
+    Result r;
+    use_diamond = 1;
+    CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+    for (int k = 0; k < 3; k++) {
+        bytes[k] = bad[k];
+        CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
+        bytes[k] = 1;
+    }
+    bytes[0] = bytes[3] = 1e308; /* each is finite, the transfer volume would not be */
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_VALUE);
 }
 
 /* An event log that cannot be written must not look like a good run. The log is
@@ -461,6 +491,42 @@ static void test_eft_ties(void)
     use_tie = 0;
 }
 
+static double no_prio(const SimState *s, int task, void *ctx)
+{
+    (void)s;
+    (void)task;
+    (void)ctx;
+    return 0;
+}
+
+static int always_defer(const SimState *s, int task, void *ctx)
+{
+    (void)s;
+    (void)task;
+    (void)ctx;
+    return -1;
+}
+
+/* A policy that defers everything: with nothing running, the engine puts the first
+ * task on the core with the smallest EFT. Task 0: 4 on cores 1 and 2, so core 1.
+ * Task 1 only after that, when all cores are idle again: core 1, from 4 to 5. */
+static void test_forced_dispatch(void)
+{
+    static int off0[3];
+    const Policy defer = {"defer", no_prio, always_defer, NULL, NULL};
+    Dag d = {2, 0, off0, d_succ, off0, d_pred, d_bytes, NULL, NULL, NULL};
+    Config cfg = {&d, 1, 3, 1, 0.0, &defer, NULL};
+    Result r;
+    RunTrace tr;
+    use_tie = 1;
+    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+    CHECK(tr.v == 2 && tr.tasks[0].core == 1 && same(tr.tasks[0].finish, 4));
+    CHECK(tr.v == 2 && tr.tasks[1].core == 1 && same(tr.tasks[1].dispatch, 4));
+    CHECK(same(r.makespan, 5));
+    run_trace_free(&tr);
+    use_tie = 0;
+}
+
 /* A chain on one core whose deadlines leave no slack, with A's formula
  * LFT(i) = D * (rank_max - work after i) / rank_max and D = rank_max. */
 static void test_on_time_is_not_a_miss(void)
@@ -511,8 +577,10 @@ int main(void)
 {
     test_bad_values();
     test_overflow();
+    test_bad_bytes();
     test_log_failure();
     test_eft_ties();
+    test_forced_dispatch();
     test_on_time_is_not_a_miss();
     test_diamond();
     test_failures();

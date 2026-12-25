@@ -21,7 +21,7 @@ base other than `main` run the same jobs, but nothing requires them there.
 | --- | --- |
 | `format-lint` | clang-format, clang-tidy |
 | `script-lint` | shellcheck, actionlint, `tests/expected/` against its scripts |
-| `build-test` | gcc/clang; Debug with invariants, Release without; every test file registered, none skippable |
+| `build-test` | gcc/clang; Debug with invariants, Release without; every test file and required test registered, none skippable |
 | `compiler-parity` | gcc and clang builds give bit-identical schedules |
 | `sanitizers` | all tests with ASan, UBSan and float checks, 10000-task graphs included |
 | `valgrind` | all test programs, leaks and uninitialised reads, 2000-task graphs |
@@ -30,14 +30,16 @@ base other than `main` run the same jobs, but nothing requires them there.
 No wall-clock threshold gates a PR; `perf-report` runs on `main` only and is
 informational.
 
-## Simulation properties (`properties`, `properties_large`)
+## Simulation properties (`properties`, `properties_large`, `properties_tolerance`)
 
 `tests/prop_sched.c` runs every policy on 200 random graphs with fixed seeds, with
 and without noise, bias and EMA. `tests/validate.c` checks each schedule against the
 definitions, without engine code except the noise table: precedence and data arrival,
 no overlap on a core, durations, energy, EMA estimates, and makespan at least the
 critical path and the total work per core. Further properties (replay, no foresight,
-redundant edges, renumbering) are listed at the top of `prop_sched.c`.
+redundant edges, renumbering) are listed at the top of `prop_sched.c`. Two of the
+policies are deliberately bad ones: one names busy cores, one never names a core.
+`properties_tolerance` is a run of 100000 tasks for the engine's rounding tolerance.
 
 "More cores or shorter tasks never make it slower" is NOT among them: list scheduling
 does not have that property.

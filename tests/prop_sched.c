@@ -7,6 +7,9 @@
  *   no foresight a task's real duration changes nothing before the task finishes
  *   same graph   redundant edges and new task numbers do not change the schedule
  *   decisions    round-robin and EFT ask the policy exactly once per task
+ *   accessors    a policy sees a task's finish time only after the finish
+ * Besides the built-in policies, two odd ones that a user could write: `stubborn` names
+ * one core per task even while that core is busy, `defer` never names any.
  *
  * Deliberately absent, because they are FALSE for list scheduling (Graham's
  * anomalies): more cores, shorter tasks, fewer edges or free communication never
@@ -14,6 +17,8 @@
  *
  * Usage: prop_sched            the properties on N_GRAPHS small graphs
  *        prop_sched large <v>  only `valid`, on two graphs of v tasks
+ *        prop_sched tolerance  100000 tasks, where the engine's own invariants need a
+ *                              tolerance that grows with the number of tasks
  *        prop_sched dump       results in %a, to compare two compilers
  */
 #include "noise.h"
@@ -239,13 +244,38 @@ static Graph small_graph(int id)
 }
 
 /* ---- running one case ---- */
-enum { RR, EFT, WEIGHTED, EFT_WAIT, WEIGHTED_WAIT, N_POLICIES, FIRST_WAITING = EFT_WAIT };
+enum {
+    RR,
+    EFT,
+    WEIGHTED,
+    EFT_WAIT,
+    WEIGHTED_WAIT,
+    STUBBORN,
+    DEFER,
+    N_POLICIES,
+    FIRST_WAITING = EFT_WAIT
+};
 
 static const CostParams idle_only = {0.5, 0.7, 1, 0, NULL};
 static const CostParams may_wait = {0.5, 0.7, 1, 1, NULL};
 
+static int stubborn_select(const SimState *s, int task, void *ctx)
+{
+    (void)ctx;
+    return task % sim_n_cores(s);
+}
+
+static int defer_select(const SimState *s, int task, void *ctx)
+{
+    (void)s;
+    (void)task;
+    (void)ctx;
+    return -1;
+}
+
 static Policy policy(int p)
 {
+    Policy odd = sched_policy_eft; /* priority rank_u */
     switch (p) {
     case RR:
         return sched_policy_rr;
@@ -253,6 +283,14 @@ static Policy policy(int p)
         return sched_policy_eft;
     case EFT_WAIT:
         return sched_policy_eft_wait;
+    case STUBBORN:
+        odd.name = "stubborn";
+        odd.select_core = stubborn_select;
+        return odd;
+    case DEFER:
+        odd.name = "defer";
+        odd.select_core = defer_select;
+        return odd;
     default:
         return sched_policy_weighted(p == WEIGHTED ? &idle_only : &may_wait);
     }
@@ -274,23 +312,44 @@ static void set_options(Options *o, int id, int nc)
     o->opts = (RunOptions){id % 4 >= 2 ? 0.3 : 0.0, id % 4 % 2 == 1 ? o->bias : NULL, N_TYPES + 1};
 }
 
-static int run_order[1 << 20]; /* tasks in the order they finished */
+static int run_order[1 << 20];       /* tasks in the order they finished */
+static double run_finish[MAX_SMALL]; /* small graphs: when a task finished; < 0 = not yet */
 static int run_len;
 static int run_calls;
 static int (*inner_select)(const SimState *, int, void *);
 
 static void record_finish(const SimState *s, int task, int core, double dur, void *ctx)
 {
-    (void)s;
-    (void)core;
     (void)dur;
     (void)ctx;
     run_order[run_len++] = task;
+    if (cur->v <= MAX_SMALL) {
+        run_finish[task] = sim_now(s);
+        check(sim_task_core(s, task) == core, "sim_task_core after the finish");
+    }
+}
+
+/* What a policy may know when it is asked about `asked`. */
+static void check_accessors(const SimState *s, int asked)
+{
+    for (int i = 0; i < cur->v; i++) {
+        const int done = !(run_finish[i] < 0);
+        int open = i == asked; /* certainly not dispatched yet */
+        for (int k = cur->pred_off[i]; k < cur->pred_off[i + 1]; k++) {
+            open |= run_finish[cur->pred[k]] < 0;
+        }
+        check(same(sim_task_finish(s, i), done ? run_finish[i] : (double)INFINITY),
+              "sim_task_finish is unknown until the finish");
+        check(!open || sim_task_core(s, i) == -1, "sim_task_core is -1 until dispatched");
+    }
 }
 
 static int counted_select(const SimState *s, int task, void *ctx)
 {
     run_calls++;
+    if (cur->v <= MAX_SMALL) {
+        check_accessors(s, task);
+    }
     return inner_select(s, task, ctx);
 }
 
@@ -301,7 +360,7 @@ static int run_case(const Graph *g, int p, const Config *base, const RunOptions 
     Config cfg = *base;
     Policy pol = policy(p);
     pol.on_finish = record_finish;
-    if (p == RR || p == EFT) { /* the weighted policy must not be wrapped */
+    if (p != WEIGHTED && p != WEIGHTED_WAIT) { /* those two must not be wrapped */
         inner_select = pol.select_core;
         pol.select_core = counted_select;
     }
@@ -312,6 +371,9 @@ static int run_case(const Graph *g, int p, const Config *base, const RunOptions 
     cur = g;
     run_len = 0;
     run_calls = 0;
+    for (int i = 0; i < MAX_SMALL; i++) {
+        run_finish[i] = -1;
+    }
     const int rc = run_with(&cfg, opts, r, NULL, tr);
     check(rc == SCHED_OK, "run succeeds");
     if (rc != SCHED_OK) {
@@ -465,7 +527,7 @@ static void check_redundant_edges(const Graph *g, int p, const Config *base, con
 }
 
 /* Task ids matter only for ties. Skipped if two ranks are equal, for round-robin
- * (its order is the order of ids), and without whole numbers for the weighted
+ * and `stubborn` (they use the ids), and without whole numbers for the weighted
  * policies, whose means would be added up in another order. */
 static void check_new_numbers(const Graph *g, int p, const Config *base, const RunOptions *opts)
 {
@@ -476,7 +538,8 @@ static void check_new_numbers(const Graph *g, int p, const Config *base, const R
             }
         }
     }
-    if (p == RR || g->v < 2 || ((p == WEIGHTED || p == WEIGHTED_WAIT) && !g->whole)) {
+    if (p == RR || p == STUBBORN || g->v < 2 ||
+        ((p == WEIGHTED || p == WEIGHTED_WAIT) && !g->whole)) {
         return;
     }
     Rng r;
@@ -563,6 +626,37 @@ static void run_large(Graph *g, const char *name)
     }
 }
 
+/* Two cores that are never idle: every task sends to both tasks of the next layer.
+ * Rounding errors add up over the whole run in the engine's per-core time sums. */
+static Graph two_busy_cores(int v)
+{
+    Graph x = new_graph(v / 2 * 2, 2 * v, 2);
+    for (int u = 0; u + 2 < x.v; u++) {
+        add_edge(&x, u, u / 2 * 2 + 2, 0.7);
+        add_edge(&x, u, u / 2 * 2 + 3, 0.7);
+    }
+    for (int k = 0; k < x.v * x.nc; k++) {
+        x.w[k] = 0.7;
+    }
+    finish_graph(&x);
+    set_ranks(&x);
+    return x;
+}
+
+/* With a fixed tolerance of 1e-12 the engine aborted this correct run (SCHED_CHECKS). */
+static void tolerance(void)
+{
+    Graph x = two_busy_cores(100000);
+    const Config cfg = {&x.dag, 1, 1, 1, 0, NULL, NULL};
+    Result r;
+    RunTrace tr;
+    (void)snprintf(where, sizeof where, "tolerance");
+    if (run_case(&x, RR, &cfg, NULL, &r, &tr)) {
+        run_trace_free(&tr);
+    }
+    free_graph(&x);
+}
+
 static void large_graphs(int v)
 {
     Rng r;
@@ -583,18 +677,7 @@ static void large_graphs(int v)
     run_large(&g, "random");
     free_graph(&g);
 
-    /* Two cores that are never idle: every task sends to both tasks of the next layer.
-     * Rounding errors add up over the whole run in the engine's per-core time sums. */
-    Graph x = new_graph(v / 2 * 2, 2 * v, 2);
-    for (int u = 0; u + 2 < x.v; u++) {
-        add_edge(&x, u, u / 2 * 2 + 2, 0.7);
-        add_edge(&x, u, u / 2 * 2 + 3, 0.7);
-    }
-    for (int k = 0; k < x.v * x.nc; k++) {
-        x.w[k] = 0.7;
-    }
-    finish_graph(&x);
-    set_ranks(&x);
+    Graph x = two_busy_cores(v);
     run_large(&x, "two busy cores");
     free_graph(&x);
 }
@@ -630,6 +713,8 @@ int main(int argc, char **argv)
         small_graphs();
     } else if (argc == 2 && strcmp(argv[1], "dump") == 0) {
         dump();
+    } else if (argc == 2 && strcmp(argv[1], "tolerance") == 0) {
+        tolerance();
     } else if (argc == 3 && strcmp(argv[1], "large") == 0) {
         const long v = strtol(argv[2], NULL, 10);
         if (v < 100 || v > (long)(sizeof run_order / sizeof *run_order)) {
@@ -638,7 +723,7 @@ int main(int argc, char **argv)
         }
         large_graphs((int)v);
     } else {
-        (void)fprintf(stderr, "usage: prop_sched [dump | large <v>]\n");
+        (void)fprintf(stderr, "usage: prop_sched [dump | tolerance | large <v>]\n");
         return 2;
     }
     if (failures != 0) {

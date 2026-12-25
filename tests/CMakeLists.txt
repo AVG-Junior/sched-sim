@@ -11,6 +11,7 @@ set_tests_properties(heap PROPERTIES LABELS "unit")
 
 add_executable(test_engine_rr test_engine_rr.c)
 target_link_libraries(test_engine_rr PRIVATE schedsim sched_flags)
+target_compile_definitions(test_engine_rr PRIVATE _POSIX_C_SOURCE=200809L) # clock_gettime
 add_test(NAME engine_rr COMMAND test_engine_rr)
 set_tests_properties(engine_rr PROPERTIES LABELS "unit")
 
@@ -61,7 +62,8 @@ target_include_directories(prop_sched PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(prop_sched PRIVATE schedsim sched_flags)
 add_test(NAME properties COMMAND prop_sched)
 add_test(NAME properties_large COMMAND prop_sched large 10000)
-set_tests_properties(properties properties_large PROPERTIES LABELS "simulation")
+add_test(NAME properties_tolerance COMMAND prop_sched tolerance)
+set_tests_properties(properties properties_large properties_tolerance PROPERTIES LABELS "simulation")
 
 # Determinism: the same engine sources built at -O0 and at -O2 must print
 # bit-identical logs and results (times in %a via SCHED_LOG_HEX). The target's

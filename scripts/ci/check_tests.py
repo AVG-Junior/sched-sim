@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail if a test file is not run by ctest, or if a registered test may be skipped.
+"""Fail if a test file or a required test is not run by ctest, or may be skipped.
 
 A bad merge of tests/CMakeLists.txt can drop an add_test() or bring back a
 placeholder, and ctest itself would still be green.
@@ -10,6 +10,9 @@ import os
 import subprocess
 import sys
 
+# Tests that a missing file or program would not give away: some share a program.
+REQUIRED = {"determinism", "properties", "properties_large", "properties_tolerance",
+            "regression_csv", "regression_heft80"}
 SKIP = {"DISABLED", "SKIP_RETURN_CODE", "SKIP_REGULAR_EXPRESSION"}
 
 
@@ -32,6 +35,8 @@ def main():
     if not names:
         problems.append("no tests/test_*.c found; run this from the repository root")
     problems += [f"tests/{n}.c: no ctest test runs it" for n in names if n not in programs]
+    missing = REQUIRED - {test["name"] for test in tests}
+    problems += [f"{name}: required test is not registered" for name in sorted(missing)]
     for problem in problems:
         print("error:", problem, file=sys.stderr)
     if not problems:

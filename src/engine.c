@@ -429,13 +429,15 @@ static void *alloc_array(size_t n, size_t size)
     return calloc(n, size);
 }
 
-/* Fills pred_bytes[k] = bytes of edge pred[k] -> task, from the succ-side data. */
+/* Fills pred_bytes[k] = bytes of edge pred[k] -> task, from the succ-side data. The
+ * total must be finite, so that no sum over edges (transfer volume) can overflow. */
 static int build_pred_bytes(SimState *s)
 {
     const Dag *d = s->dag;
     for (int k = 0; k < d->e; k++) {
         s->pred_bytes[k] = -1.0;
     }
+    double total = 0.0;
     for (int u = 0; u < d->v; u++) {
         for (int k = d->succ_off[u]; k < d->succ_off[u + 1]; k++) {
             int v = d->succ[k];
@@ -454,9 +456,10 @@ static int build_pred_bytes(SimState *s)
                 return SCHED_ERR_ARG; /* succ and pred lists disagree */
             }
             s->pred_bytes[slot] = bytes;
+            total += bytes;
         }
     }
-    return SCHED_OK;
+    return isfinite(total) ? SCHED_OK : SCHED_ERR_VALUE;
 }
 
 /* tbl_core/tbl_pos from the CSR table; every task must appear exactly once. */

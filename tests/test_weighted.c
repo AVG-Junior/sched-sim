@@ -361,6 +361,9 @@ static void test_errors(void)
     const CostParams ok = {1, 1, 1, 1, NULL};
     const Policy pol = sched_policy_weighted(&ok);
     CHECK(run_rc(&d, &pol, NULL) == SCHED_OK);
+    const RunOptions full = {1, NULL, BT};
+    const RunOptions over = {1.5, NULL, BT};
+    CHECK(run_rc(&d, &pol, &full) == SCHED_OK && run_rc(&d, &pol, &over) == SCHED_ERR_ARG);
 
     for (int k = 0; k < 3; k++) {
         CostParams p[3] = {ok, ok, ok};

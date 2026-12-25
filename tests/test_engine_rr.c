@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static int failures;
 
@@ -71,7 +72,7 @@ static Dag make_dag(void)
     return d;
 }
 
-/* Hand-derived (see tests/README in the PR): makespan 20, energy 34, 3 migrations. */
+/* Hand-derived: makespan 20, energy 34, 3 migrations. */
 static const char expected_log[] = "t=0.000 DISPATCH task=0 core=0 start=0.000 finish=4.000\n"
                                    "t=4.000 FINISH task=0 core=0\n"
                                    "t=4.000 DISPATCH task=1 core=1 start=6.000 finish=12.000\n"
@@ -122,6 +123,72 @@ static void test_five_node_log(void)
     CHECK(r.migrations == 3);
     CHECK(r.deadline_miss == 0);
     CHECK(r.sched_time_us >= 0.0);
+}
+
+/* Task 0 lists its successors as 4, 3, 2, 1, so that is the order in which they become
+ * ready. First ready first served, not by id: 1 must wait. Cores rotate with the number
+ * of dispatches (1 so far => core 1), not with the id: 3 goes to core 2. Hand-derived. */
+static void test_rr_order_and_rotation(void)
+{
+    int so[6] = {0, 4, 4, 4, 4, 4};
+    int sc[4] = {4, 3, 2, 1};
+    int po[6] = {0, 0, 1, 2, 3, 4};
+    int pc[4] = {0, 0, 0, 0};
+    Dag d = {5, 4, so, sc, po, pc, NULL, NULL, NULL, NULL};
+    Config cfg = {&d, 1, 2, 1, 0.0, &sched_policy_rr, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    char log[2048] = {0};
+    static const char expect[] = "t=0.000 DISPATCH task=0 core=0 start=0.000 finish=4.000\n"
+                                 "t=4.000 FINISH task=0 core=0\n"
+                                 "t=4.000 DISPATCH task=4 core=1 start=4.000 finish=10.000\n"
+                                 "t=4.000 DISPATCH task=3 core=2 start=4.000 finish=8.000\n"
+                                 "t=4.000 DISPATCH task=2 core=0 start=4.000 finish=9.000\n"
+                                 "t=8.000 FINISH task=3 core=2\n"
+                                 "t=8.000 DISPATCH task=1 core=2 start=8.000 finish=14.000\n"
+                                 "t=9.000 FINISH task=2 core=0\n"
+                                 "t=10.000 FINISH task=4 core=1\n"
+                                 "t=14.000 FINISH task=1 core=2\n";
+    CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
+    CHECK(strcmp(log, expect) == 0);
+    if (strcmp(log, expect) != 0) {
+        (void)fprintf(stderr, "--- actual RR log ---\n%s---------------------\n", log);
+    }
+}
+
+/* sched_time_us is the time of all decisions, in microseconds. A policy that takes a
+ * known time per decision gives a lower limit, the whole run() an upper one; both are
+ * measured on the same clock, so a slow machine does not matter. */
+enum { SPIN_US = 200 };
+static int spins;
+
+static double now_us(void)
+{
+    struct timespec t = {0, 0};
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    return (double)t.tv_sec * 1e6 + (double)t.tv_nsec / 1e3;
+}
+
+static int slow_select(const SimState *s, int task, void *ctx)
+{
+    const double until = now_us() + SPIN_US;
+    while (now_us() < until) {
+    }
+    spins++;
+    return sched_policy_rr.select_core(s, task, ctx);
+}
+
+static void test_sched_time(void)
+{
+    Dag d = make_dag();
+    Policy slow = sched_policy_rr;
+    slow.select_core = slow_select;
+    Config cfg = {&d, 2, 0, 1, 0.0, &slow, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    const double before = now_us();
+    CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+    const double outside = now_us() - before;
+    CHECK(spins == 5);
+    CHECK(r.sched_time_us > 0.99 * SPIN_US * spins && r.sched_time_us < 1.01 * outside);
 }
 
 static void test_deadline_and_null_log(void)
@@ -215,6 +282,15 @@ static void test_cycle_is_deadlock(void)
     Config cfg = {&d, 1, 0, 1, 0.0, &sched_policy_rr, NULL};
     Result r = {0, 0, 0, 0, 0};
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_DEADLOCK);
+
+    /* 0, 1 and 2 run; 3 -> 4 -> 3 never can. */
+    int so5[6] = {0, 0, 0, 0, 1, 2};
+    int sc5[2] = {4, 3};
+    int po5[6] = {0, 0, 0, 0, 1, 2};
+    int pc5[2] = {4, 3};
+    Dag part = {5, 2, so5, sc5, po5, pc5, NULL, NULL, NULL, NULL};
+    cfg.dag = &part;
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_DEADLOCK);
 }
 
 /* A policy that never picks a core must not stall the simulation. */
@@ -301,6 +377,8 @@ static void test_g4_simultaneous_events(void)
 int main(void)
 {
     test_five_node_log();
+    test_rr_order_and_rotation();
+    test_sched_time();
     test_g4_simultaneous_events();
     test_deadline_and_null_log();
     test_determinism();
