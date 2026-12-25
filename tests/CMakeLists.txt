@@ -11,6 +11,7 @@ set_tests_properties(heap PROPERTIES LABELS "unit")
 
 add_executable(test_engine_rr test_engine_rr.c)
 target_link_libraries(test_engine_rr PRIVATE schedsim sched_flags)
+target_compile_definitions(test_engine_rr PRIVATE _POSIX_C_SOURCE=200809L) # clock_gettime
 add_test(NAME engine_rr COMMAND test_engine_rr)
 set_tests_properties(engine_rr PROPERTIES LABELS "unit")
 
@@ -41,21 +42,28 @@ target_link_libraries(test_weighted PRIVATE schedsim sched_flags)
 add_test(NAME weighted COMMAND test_weighted)
 set_tests_properties(weighted PROPERTIES LABELS "unit")
 
+# --wrap replaces the allocation calls made by our own objects, not those in libc.
+add_executable(test_alloc test_alloc.c)
+target_link_libraries(test_alloc PRIVATE schedsim sched_flags)
+target_link_options(test_alloc PRIVATE
+  "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free")
+add_test(NAME alloc COMMAND test_alloc)
+set_tests_properties(alloc PROPERTIES LABELS "unit")
+
 add_executable(test_csv test_csv.c)
 target_link_libraries(test_csv PRIVATE heft_fixture schedsim sched_flags)
 target_compile_definitions(test_csv PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/expected")
 add_test(NAME regression_csv COMMAND test_csv)
 set_tests_properties(regression_csv PROPERTIES LABELS "regression")
 
-# Pending acceptance tests. They exit 77 => reported as "Skipped" (visible in
-# ctest output), never as a silent pass. Replace each with the real test when
-# its dependency lands (see README "Pending gates").
-function(sched_pending name label reason)
-  add_test(NAME ${name} COMMAND sh -c "echo 'PENDING: ${reason}'; exit 77")
-  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS "${label}")
-endfunction()
-
-sched_pending(bounds_check bounds "makespan >= max(critical path, work/rate) (needs a random-DAG generator from A)")
+# Properties of any schedule, on random graphs; replaces the former bounds_check.
+add_executable(prop_sched prop_sched.c validate.c)
+target_include_directories(prop_sched PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(prop_sched PRIVATE schedsim sched_flags)
+add_test(NAME properties COMMAND prop_sched)
+add_test(NAME properties_large COMMAND prop_sched large 10000)
+add_test(NAME properties_tolerance COMMAND prop_sched tolerance)
+set_tests_properties(properties properties_large properties_tolerance PROPERTIES LABELS "simulation")
 
 # Determinism: the same engine sources built at -O0 and at -O2 must print
 # bit-identical logs and results (times in %a via SCHED_LOG_HEX). The target's

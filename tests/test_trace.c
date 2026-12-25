@@ -4,6 +4,8 @@
  * here keep quantities apart that would coincide with simpler ones:
  * energy = 2 * duration, communication = 1 + bytes / 2.
  */
+#include "sched_cost.h"
+#include "sched_options.h"
 #include "sched_policies.h"
 #include "sched_trace.h"
 
@@ -23,12 +25,18 @@ static int failures;
 
 /* ---- B test doubles ---- */
 static const double diamond_w[4][2] = {{2, 3}, {3, 5}, {4, 6}, {1, 2}};
+static const double tie_w[2][4] = {{9, 4, 4, 7}, {8, 1, 5, 5}};
 static int use_diamond;
+static int use_tie;
 static double time_scale = 1.0; /* 0.7 makes sums of times inexact */
+static double power = 2.0;      /* energy per unit of time */
 static double comm_bad;         /* not 0: returned for every transfer between cores */
 
 double est_time(int task, int core)
 {
+    if (use_tie) {
+        return tie_w[task][core];
+    }
     return use_diamond ? diamond_w[task][core]
                        : time_scale * (1.0 + (double)((task * 7 + core * 5) % 11));
 }
@@ -40,7 +48,7 @@ double energy(int task, int core, double dur)
 {
     (void)task;
     (void)core;
-    return 2.0 * dur;
+    return power * dur;
 }
 double comm_time(int src_core, int dst_core, double bytes)
 {
@@ -374,6 +382,151 @@ static void test_noisy_runs(void)
     }
 }
 
+/* Finite inputs whose sums overflow must fail, not end at INFINITY. */
+static void test_overflow(void)
+{
+    static int off0[BV + 1]; /* no edges */
+    Dag flat = {BV, 0, off0, b_succ, off0, b_pred, b_bytes, NULL, NULL, NULL};
+    Config cfg = {&flat, 1, 0, 1, 0.0, &sched_policy_rr, NULL};
+    Result r;
+    RunTrace tr;
+    use_diamond = 0;
+    time_scale = 1e307; /* every task at most 1.1e308, no energy */
+    power = 0;
+    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
+    /* Small estimates, actual times 1 and 8 times 2e307: only the last finish overflows. */
+    time_scale = 1;
+    static const double bias = 2e307;
+    const RunOptions opts = {0, &bias, 1};
+    power = 0;
+    flat.v = 2;
+    CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
+    flat.v = BV;
+    /* Task 0 ends at 1e308; task 1 is short but estimated at 8e307. */
+    static int types[2] = {0, 1};
+    static const double by_type[2] = {10, 1e-300};
+    const RunOptions two = {0, by_type, 2};
+    time_scale = 1e307;
+    flat.v = 2;
+    flat.task_type = types;
+    CHECK(run_with(&cfg, &two, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
+    flat.v = BV;
+    time_scale = 1;
+    power = 1e307;
+    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
+    power = 2;
+    CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+}
+
+/* Checked even when both ends of the edge share a core and nothing is sent. */
+static void test_bad_bytes(void)
+{
+    static const double bad[3] = {-1, (double)NAN, (double)INFINITY};
+    double bytes[4] = {1, 1, 1, 1};
+    Dag d = diamond();
+    d.edge_data = bytes;
+    Config cfg = {&d, 1, 0, 1, 0.0, &sched_policy_rr, NULL};
+    Result r;
+    use_diamond = 1;
+    CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+    for (int k = 0; k < 3; k++) {
+        bytes[k] = bad[k];
+        CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
+        bytes[k] = 1;
+    }
+    bytes[0] = bytes[3] = 1e308; /* each is finite, the transfer volume would not be */
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_VALUE);
+}
+
+/* An event log that cannot be written must not look like a good run. The log is
+ * small enough to stay in the buffer, so with _IOFBF only a flush notices. */
+static void test_log_failure(void)
+{
+    static char buf[1 << 16];
+    static const struct {
+        const char *path, *mode;
+        int buffering;
+    } bad[3] = {{"/dev/full", "w", _IOFBF}, {"/dev/full", "w", _IONBF}, {"/dev/null", "r", _IOFBF}};
+    Dag d = diamond();
+    StaticSchedule t = {4, 2, d_core_off, d_seq};
+    Config cfg = {&d, 1, 1, 1, 0.0, NULL, &t};
+    use_diamond = 1;
+    for (int k = 0; k < 3; k++) {
+        FILE *f = fopen(bad[k].path, bad[k].mode);
+        CHECK(f != NULL);
+        if (f == NULL) {
+            continue;
+        }
+        CHECK(setvbuf(f, buf, bad[k].buffering, sizeof buf) == 0);
+        Result r;
+        RunTrace tr;
+        memset(&r, 0xA5, sizeof r);
+        CHECK(run_traced(&cfg, &r, f, &tr) == SCHED_ERR_IO && is_zero(&tr));
+        CHECK(same(r.makespan, 0) && same(r.energy, 0) && r.migrations == 0);
+        (void)fclose(f);
+    }
+}
+
+/* Two independent tasks, four cores. Task 0: cores 1 and 2 tie at 4, so core 1.
+ * Task 1: core 1 is busy until 4 and would finish at 5; cores 2 and 3 tie at 5.
+ * An idle core beats an equal busy one, and the smaller id wins: core 2. */
+static void test_eft_ties(void)
+{
+    static int off0[3];
+    static double rank[2] = {2, 1};
+    static const CostParams time_only = {0, 0, 0, 1, NULL};
+    const Policy weighted = sched_policy_weighted(&time_only);
+    const Policy *pols[3] = {&sched_policy_eft, &sched_policy_eft_wait, &weighted};
+    Dag d = {2, 0, off0, d_succ, off0, d_pred, d_bytes, NULL, NULL, rank};
+    use_tie = 1;
+    for (int p = 0; p < 3; p++) {
+        Config cfg = {&d, 1, 3, 1, 0.0, pols[p], NULL};
+        Result r;
+        RunTrace tr;
+        CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+        CHECK(tr.v == 2 && tr.tasks[0].core == 1 && tr.tasks[1].core == 2);
+        CHECK(same(r.makespan, 5));
+        run_trace_free(&tr);
+    }
+    use_tie = 0;
+}
+
+static double no_prio(const SimState *s, int task, void *ctx)
+{
+    (void)s;
+    (void)task;
+    (void)ctx;
+    return 0;
+}
+
+static int always_defer(const SimState *s, int task, void *ctx)
+{
+    (void)s;
+    (void)task;
+    (void)ctx;
+    return -1;
+}
+
+/* A policy that defers everything: with nothing running, the engine puts the first
+ * task on the core with the smallest EFT. Task 0: 4 on cores 1 and 2, so core 1.
+ * Task 1 only after that, when all cores are idle again: core 1, from 4 to 5. */
+static void test_forced_dispatch(void)
+{
+    static int off0[3];
+    const Policy defer = {"defer", no_prio, always_defer, NULL, NULL};
+    Dag d = {2, 0, off0, d_succ, off0, d_pred, d_bytes, NULL, NULL, NULL};
+    Config cfg = {&d, 1, 3, 1, 0.0, &defer, NULL};
+    Result r;
+    RunTrace tr;
+    use_tie = 1;
+    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+    CHECK(tr.v == 2 && tr.tasks[0].core == 1 && same(tr.tasks[0].finish, 4));
+    CHECK(tr.v == 2 && tr.tasks[1].core == 1 && same(tr.tasks[1].dispatch, 4));
+    CHECK(same(r.makespan, 5));
+    run_trace_free(&tr);
+    use_tie = 0;
+}
+
 /* A chain on one core whose deadlines leave no slack, with A's formula
  * LFT(i) = D * (rank_max - work after i) / rank_max and D = rank_max. */
 static void test_on_time_is_not_a_miss(void)
@@ -423,6 +576,11 @@ static void test_on_time_is_not_a_miss(void)
 int main(void)
 {
     test_bad_values();
+    test_overflow();
+    test_bad_bytes();
+    test_log_failure();
+    test_eft_ties();
+    test_forced_dispatch();
     test_on_time_is_not_a_miss();
     test_diamond();
     test_failures();

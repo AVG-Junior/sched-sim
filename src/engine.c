@@ -38,6 +38,7 @@
 #include "scheduler.h"
 #include "trace.h"
 
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -428,13 +429,15 @@ static void *alloc_array(size_t n, size_t size)
     return calloc(n, size);
 }
 
-/* Fills pred_bytes[k] = bytes of edge pred[k] -> task, from the succ-side data. */
+/* Fills pred_bytes[k] = bytes of edge pred[k] -> task, from the succ-side data. The
+ * total must be finite, so that no sum over edges (transfer volume) can overflow. */
 static int build_pred_bytes(SimState *s)
 {
     const Dag *d = s->dag;
     for (int k = 0; k < d->e; k++) {
         s->pred_bytes[k] = -1.0;
     }
+    double total = 0.0;
     for (int u = 0; u < d->v; u++) {
         for (int k = d->succ_off[u]; k < d->succ_off[u + 1]; k++) {
             int v = d->succ[k];
@@ -453,9 +456,10 @@ static int build_pred_bytes(SimState *s)
                 return SCHED_ERR_ARG; /* succ and pred lists disagree */
             }
             s->pred_bytes[slot] = bytes;
+            total += bytes;
         }
     }
-    return SCHED_OK;
+    return isfinite(total) ? SCHED_OK : SCHED_ERR_VALUE;
 }
 
 /* tbl_core/tbl_pos from the CSR table; every task must appear exactly once. */
@@ -671,10 +675,13 @@ static int dispatch(SimState *s, int task, int core)
         return SCHED_ERR_VALUE;
     }
     double en = energy(task, core, dur);
-    if (!isfinite(en) || en < 0.0) {
+    if (!isfinite(en) || en < 0.0 || !isfinite(s->energy + en)) {
         return SCHED_ERR_VALUE;
     }
     double start = s->now < dat ? dat : s->now;
+    if (!isfinite(start + dur) || !isfinite(start + est_ema)) {
+        return SCHED_ERR_VALUE; /* finite terms, but the sum overflows */
+    }
     SCHED_CHECK(!(start < s->now));
     Event ev = {start + dur, EV_TASK_FINISH, task, s->next_event_seq};
     if (heap_push(&s->events, &ev) != HEAP_OK) {
@@ -871,7 +878,8 @@ static int handle_finish(SimState *s, const Event *ev, FILE *log)
 }
 
 /* G5 invariants: ready <= dispatch <= start <= finish, data_ready <= start, and
- * per core the waiting plus computing time fits in the makespan. */
+ * per core the waiting plus computing time fits in the makespan. Every task adds
+ * a few rounding errors to that sum, so the tolerance grows with their number. */
 static void check_timelines(const SimState *s, double makespan)
 {
 #ifdef SCHED_CHECKS
@@ -883,7 +891,8 @@ static void check_timelines(const SimState *s, double makespan)
     for (int j = 0; j < s->n_cores; j++) {
         const Core *c = &s->cores[j];
         SCHED_CHECK(!(c->wait_time < 0.0) && !(c->busy_time < 0.0));
-        SCHED_CHECK(!(c->wait_time + c->busy_time > makespan * (1.0 + 1e-12)));
+        double tol = 1e-12 + 4.0 * DBL_EPSILON * (double)s->core_dispatched[j];
+        SCHED_CHECK(!(c->wait_time + c->busy_time > makespan * (1.0 + tol)));
     }
 #else
     (void)s;
@@ -1069,6 +1078,10 @@ int run_with(const Config *cfg, const RunOptions *opts, Result *out, FILE *event
 
     if (rc == SCHED_OK && s->n_done < cfg->dag->v) {
         rc = SCHED_ERR_DEADLOCK;
+    }
+    /* A buffered stream reports a full disk only when it is flushed. */
+    if (rc == SCHED_OK && event_log != NULL && (fflush(event_log) != 0 || ferror(event_log))) {
+        rc = SCHED_ERR_IO;
     }
     if (rc == SCHED_OK) {
         SCHED_CHECK(heap_len(&s->ready) == 0 && s->n_idle == s->n_cores);
