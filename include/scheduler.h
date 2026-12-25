@@ -26,8 +26,16 @@ extern "C" {
 
 /* Opaque to policies: read-only view of engine state, defined by engine (C). */
 typedef struct SimState SimState;
-/* Static schedule table produced by D (per-core task sequence). */
-typedef struct StaticSchedule StaticSchedule;
+/* Static schedule table produced by D: for every core, the order in which it
+ * runs its tasks (sorted by planned start time, so insertion-based HEFT output
+ * works unchanged). CSR layout: core c runs seq[core_off[c] .. core_off[c+1]).
+ * Every task must appear exactly once. Read-only for C; owned by the caller. */
+typedef struct StaticSchedule {
+    int v;               /* task count, must equal dag->v */
+    int n_cores;         /* must equal n_p + n_e */
+    const int *core_off; /* [n_cores + 1], core_off[0] = 0, core_off[n_cores] = v */
+    const int *seq;      /* [v] task ids */
+} StaticSchedule;
 
 /* ---- A provides ---- */
 typedef struct {
@@ -41,8 +49,12 @@ typedef struct {
 } Dag;
 
 /* ---- B provides ---- */
-double est_time(int task, int core);    /* current estimate (incl. EMA) */
-double actual_time(int task, int core); /* estimate * (1 + eps[task][core]) */
+/* Base estimate: a pure function, WITHOUT EMA correction and without noise. The
+ * engine derives the simulated actual time from it, so a learned correction in
+ * here would change the ground truth. */
+double est_time(int task, int core);
+/* To be removed, do not implement: the engine is taking over the noise. */
+double actual_time(int task, int core);
 double energy(int task, int core, double dur);
 double comm_time(int src_core, int dst_core, double bytes);
 double cost(const SimState *s, int task, int core); /* a*EFT + b*E + g*move + d*risk */
@@ -63,7 +75,10 @@ typedef struct {
     uint64_t seed;
     double sigma;
     const Policy *policy;
-    const StaticSchedule *table; /* table-driven mode only, else NULL */
+    /* Table-driven mode: when non-NULL, `policy` must be NULL (or
+     * &sched_policy_table); tasks run in each core's table order, as early as
+     * data allows (eager). Otherwise NULL. */
+    const StaticSchedule *table;
 } Config;
 
 typedef struct {
@@ -79,13 +94,17 @@ typedef struct {
 double sim_now(const SimState *s);
 const Dag *sim_dag(const SimState *s);
 int sim_n_cores(const SimState *s);
-int sim_core_is_perf(const SimState *s, int core);    /* 1 = P-core, 0 = E-core/invalid */
-int sim_core_busy(const SimState *s, int core);       /* invalid core => 1 (busy) */
-double sim_core_free_at(const SimState *s, int core); /* invalid core => INFINITY */
-int sim_task_core(const SimState *s, int task);       /* -1 until dispatched */
-double sim_task_finish(const SimState *s, int task);  /* AFT; INFINITY until DONE */
-uint64_t sim_ready_seq(const SimState *s, int task);  /* order in which tasks became ready */
-uint64_t sim_n_dispatched(const SimState *s);         /* tasks dispatched so far */
+int sim_core_is_perf(const SimState *s, int core);         /* 1 = P-core, 0 = E-core/invalid */
+int sim_core_busy(const SimState *s, int core);            /* invalid core => 1 (busy) */
+double sim_core_free_at(const SimState *s, int core);      /* invalid core => INFINITY */
+int sim_task_core(const SimState *s, int task);            /* -1 until dispatched */
+double sim_task_finish(const SimState *s, int task);       /* AFT; INFINITY until DONE */
+uint64_t sim_ready_seq(const SimState *s, int task);       /* order in which tasks became ready */
+uint64_t sim_n_dispatched(const SimState *s);              /* tasks dispatched so far */
+uint64_t sim_core_dispatched(const SimState *s, int core); /* tasks dispatched on core so far */
+/* Table mode only (else -1): core and 0-based position in that core's sequence. */
+int sim_table_core(const SimState *s, int task);
+int sim_table_pos(const SimState *s, int task);
 /* DAT(i,j) = max over preds p of AFT(p) + comm_time(core(p), j, bytes)*[core(p)!=j];
  * 0 for entry tasks; INFINITY if some predecessor is not DONE. */
 double sim_data_ready(const SimState *s, int task, int core);
