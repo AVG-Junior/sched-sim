@@ -1,14 +1,16 @@
 /*
- * test_heft_example.c — HEFT paper example (10 tasks, 3 processors), sigma = 0.
+ * test_heft_example.c — HEFT paper example (10 tasks, 3 processors).
  *
  *  - Table mode with the HEFT schedule must reproduce makespan 80 and every
  *    task's core/start/finish from tests/expected/heft_example.txt.
  *  - Dynamic EFT must reproduce tests/expected/eft_example.log exactly. Both
  *    expected files come from tests/expected/gen_heft_examples.py, which shares
  *    no code with the engine.
- * B's cost model is a test double: time = w[task][core]; communication time =
- * edge bytes between different cores, 0 on the same core.
+ *  - With sigma > 0, policies must not see a busy core's true finish time.
+ * Fixture and B test doubles: tests/heft_fixture.c.
  */
+#include "heft_fixture.h"
+#include "noise.h"
 #include "sched_policies.h"
 #include "scheduler.h"
 
@@ -23,7 +25,7 @@
 #error "SCHED_EXPECTED_DIR must point at tests/expected"
 #endif
 
-enum { NT = 10, NC = 3, LOGCAP = 8192 };
+enum { NT = HEFT_NT, NC = HEFT_NC, LOGCAP = 8192 };
 
 static int failures;
 
@@ -34,74 +36,6 @@ static int failures;
             failures++;                                                                            \
         }                                                                                          \
     } while (0)
-
-/* ---- B test doubles ---- */
-static const double w[NT][NC] = {{14, 16, 9},  {13, 19, 18}, {11, 13, 19}, {13, 8, 17},
-                                 {12, 13, 10}, {13, 16, 9},  {7, 15, 11},  {5, 11, 14},
-                                 {18, 12, 20}, {21, 7, 16}};
-
-double est_time(int task, int core)
-{
-    return w[task][core];
-}
-double actual_time(int task, int core)
-{
-    return w[task][core];
-}
-double energy(int task, int core, double dur)
-{
-    (void)task;
-    (void)core;
-    return dur;
-}
-double comm_time(int src_core, int dst_core, double bytes)
-{
-    return src_core == dst_core ? 0.0 : bytes;
-}
-double cost(const SimState *s, int task, int core)
-{
-    return sim_eft(s, task, core);
-}
-void ema_update(int task, int core, double actual)
-{
-    (void)task;
-    (void)core;
-    (void)actual;
-}
-
-/* ---- DAG (0-based task ids: n1 = 0 ... n10 = 9) ---- */
-static int succ_off[NT + 1] = {0, 5, 7, 8, 10, 11, 12, 13, 14, 15, 15};
-static int succ[15] = {1, 2, 3, 4, 5, 7, 8, 6, 7, 8, 8, 7, 9, 9, 9};
-static int pred_off[NT + 1] = {0, 0, 1, 2, 3, 4, 5, 6, 9, 12, 15};
-static int pred[15] = {0, 0, 0, 0, 0, 2, 1, 3, 5, 1, 3, 4, 6, 7, 8};
-static double edge_data[15] = {18, 12, 9, 11, 14, 19, 16, 23, 27, 23, 13, 15, 17, 11, 13};
-static double rank_u[NT] = {108.0,
-                            77.0,
-                            80.0,
-                            80.0,
-                            69.0,
-                            63.333333333333336,
-                            42.666666666666664,
-                            35.666666666666664,
-                            44.333333333333336,
-                            14.666666666666666};
-
-static Dag make_dag(int with_rank)
-{
-    Dag d = {NT,   15,        succ_off, succ, pred_off,
-             pred, edge_data, NULL,     NULL, with_rank ? rank_u : NULL};
-    return d;
-}
-
-/* HEFT schedule as per-core sequences (P1: n2,n8  P2: n4,n6,n9,n10  P3: n1,n3,n5,n7). */
-static int tbl_off[NC + 1] = {0, 2, 6, 10};
-static int tbl_seq[NT] = {1, 7, 3, 5, 8, 9, 0, 2, 4, 6};
-
-static StaticSchedule make_table(void)
-{
-    StaticSchedule t = {NT, NC, tbl_off, tbl_seq};
-    return t;
-}
 
 /* ---- helpers ---- */
 typedef struct {
@@ -226,8 +160,8 @@ static void parse_dispatches(const char *log, Rec rec[NT])
 /* ---- tests ---- */
 static void test_table_makespan_80(void)
 {
-    Dag d = make_dag(0); /* table mode does not need rank_u */
-    StaticSchedule t = make_table();
+    Dag d = heft_make_dag(0); /* table mode does not need rank_u */
+    StaticSchedule t = heft_make_table();
     Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
     Result r = {0, 0, 0, 0, 0};
     char log[LOGCAP] = {0};
@@ -266,7 +200,7 @@ static void test_table_makespan_80(void)
 
 static void test_eft_matches_reference(void)
 {
-    Dag d = make_dag(1);
+    Dag d = heft_make_dag(1);
     Config cfg = {&d, NC, 0, 1, 0.0, &sched_policy_eft, NULL};
     Result r = {0, 0, 0, 0, 0};
     char log[LOGCAP] = {0};
@@ -283,7 +217,7 @@ static void test_eft_matches_reference(void)
 
 static void test_eft_needs_rank_u(void)
 {
-    Dag d = make_dag(0);
+    Dag d = heft_make_dag(0);
     Config cfg = {&d, NC, 0, 1, 0.0, &sched_policy_eft, NULL};
     Result r = {0, 0, 0, 0, 0};
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_VALUE);
@@ -298,8 +232,8 @@ static uint64_t bits(double x)
 
 static void test_repeatable(void)
 {
-    Dag d = make_dag(1);
-    StaticSchedule t = make_table();
+    Dag d = heft_make_dag(1);
+    StaticSchedule t = heft_make_table();
     Config cfgs[2] = {{&d, NC, 0, 5, 0.0, &sched_policy_eft, NULL}, {&d, NC, 0, 5, 0.0, NULL, &t}};
     for (int k = 0; k < 2; k++) {
         Result a = {0, 0, 0, 0, 0};
@@ -316,8 +250,8 @@ static void test_repeatable(void)
 
 static void test_bad_tables(void)
 {
-    Dag d = make_dag(1);
-    StaticSchedule t = make_table();
+    Dag d = heft_make_dag(1);
+    StaticSchedule t = heft_make_table();
     Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
     Result r = {0, 0, 0, 0, 0};
 
@@ -329,32 +263,32 @@ static void test_bad_tables(void)
     cfg.policy = NULL;
 
     int dup_seq[NT] = {1, 7, 3, 5, 8, 9, 0, 2, 4, 4}; /* n5 twice, n7 missing */
-    StaticSchedule bad = make_table();
+    StaticSchedule bad = heft_make_table();
     bad.seq = dup_seq;
     cfg.table = &bad;
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
 
     int oob_seq[NT] = {1, 7, 3, 5, 8, 9, 0, 2, 4, 10}; /* task id out of range */
-    bad = make_table();
+    bad = heft_make_table();
     bad.seq = oob_seq;
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
 
-    bad = make_table();
+    bad = heft_make_table();
     bad.v = NT - 1; /* size mismatch with DAG */
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
 
-    bad = make_table();
+    bad = heft_make_table();
     bad.n_cores = 2; /* mismatch with n_p + n_e */
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
 
     int off_bad[NC + 1] = {0, 6, 2, 10}; /* not monotone */
-    bad = make_table();
+    bad = heft_make_table();
     bad.core_off = off_bad;
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
 
     /* n3 (2) listed before its predecessor n1 (0) on the same core: no progress possible */
     int cyc_seq[NT] = {1, 7, 3, 5, 8, 9, 2, 0, 4, 6};
-    bad = make_table();
+    bad = heft_make_table();
     bad.seq = cyc_seq;
     CHECK(run(&cfg, &r, NULL) == SCHED_ERR_DEADLOCK);
 }
@@ -366,11 +300,130 @@ static void test_table_accessors_without_table(void)
     CHECK(sim_core_dispatched(NULL, 0) == 0);
 }
 
+static void test_eft_wait_matches_reference(void)
+{
+    Dag d = heft_make_dag(1);
+    Config cfg = {&d, NC, 0, 1, 0.0, &sched_policy_eft_wait, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    char log[LOGCAP] = {0};
+    char exp[LOGCAP] = {0};
+    CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
+    CHECK(read_file("eft_wait_example.log", exp, sizeof exp) > 0);
+    CHECK(strcmp(log, exp) == 0);
+    if (strcmp(log, exp) != 0) {
+        (void)fprintf(stderr, "--- actual EFT-wait log ---\n%s---------------------------\n", log);
+    }
+    /* Waiting is not free here: n5 waits for P3 at t=26 and the tail slips to 82. */
+    CHECK(fabs(r.makespan - 82.0) < 1e-9);
+}
+
+/* Records actual / est for each finished task (the noise multiplier it got). */
+typedef struct {
+    double ratio[NT];
+    int seen[NT];
+} NoiseProbe;
+
+static void probe_finish(const SimState *s, int task, int core, double actual, void *ctx)
+{
+    (void)s;
+    NoiseProbe *p = ctx;
+    p->ratio[task] = actual / heft_w[task][core];
+    p->seen[task] = 1;
+}
+
+/* Fairness: with sigma > 0 every policy draws the same multiplier per task. */
+static void test_noise_is_shared_across_policies(void)
+{
+    const double sigma = 0.3;
+    const uint64_t seed = 11;
+    double mult[NT];
+    CHECK(noise_build(seed, sigma, NT, mult) == NOISE_OK);
+    const Policy *base[3] = {&sched_policy_rr, &sched_policy_eft, &sched_policy_eft_wait};
+    Dag d = heft_make_dag(1);
+    for (int k = 0; k < 3; k++) {
+        NoiseProbe probe;
+        memset(&probe, 0, sizeof probe);
+        Policy pol = *base[k];
+        pol.on_finish = probe_finish;
+        pol.ctx = &probe;
+        Config cfg = {&d, NC, 0, seed, sigma, &pol, NULL};
+        Result r = {0, 0, 0, 0, 0};
+        CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+        for (int i = 0; i < NT; i++) {
+            CHECK(probe.seen[i]);
+            CHECK(fabs(probe.ratio[i] - mult[i]) <= 1e-12 * mult[i]);
+        }
+    }
+    /* table mode goes through the same path: its makespan moves with sigma */
+    StaticSchedule t = heft_make_table();
+    Config tc = {&d, NC, 0, seed, sigma, NULL, &t};
+    Result r = {0, 0, 0, 0, 0};
+    CHECK(run(&tc, &r, NULL) == SCHED_OK);
+    CHECK(fabs(r.makespan - 80.0) > 1e-6);
+}
+
+/* Wraps EFT-wait and predicts what each core's free_at should look like from
+ * estimates alone: start + est while busy, the finish time once idle. */
+typedef struct {
+    double est_free[NC];
+    int n_busy_checks;
+} FreeAtProbe;
+
+static int near(double a, double b)
+{
+    return fabs(a - b) <= 1e-9;
+}
+
+static int free_at_select(const SimState *s, int task, void *ctx)
+{
+    FreeAtProbe *p = ctx;
+    for (int j = 0; j < NC; j++) {
+        if (sim_core_busy(s, j)) {
+            CHECK(near(sim_core_free_at(s, j), p->est_free[j]));
+            p->n_busy_checks++;
+        }
+    }
+    int core = sched_policy_eft_wait.select_core(s, task, NULL);
+    if (core >= 0) {
+        p->est_free[core] = fmax(sim_now(s), sim_data_ready(s, task, core)) + heft_w[task][core];
+    }
+    return core;
+}
+
+static void free_at_finish(const SimState *s, int task, int core, double actual, void *ctx)
+{
+    (void)task;
+    (void)actual;
+    (void)ctx;
+    CHECK(near(sim_core_free_at(s, core), sim_now(s)));
+}
+
+/* A real scheduler cannot know the noise of a running task. */
+static void test_busy_core_shows_estimate_only(void)
+{
+    Dag d = heft_make_dag(1);
+    for (uint64_t seed = 1; seed <= 5; seed++) {
+        FreeAtProbe probe;
+        memset(&probe, 0, sizeof probe);
+        Policy pol = sched_policy_eft_wait;
+        pol.select_core = free_at_select;
+        pol.on_finish = free_at_finish;
+        pol.ctx = &probe;
+        Config cfg = {&d, NC, 0, seed, 0.8, &pol, NULL};
+        Result r = {0, 0, 0, 0, 0};
+        CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+        CHECK(probe.n_busy_checks > 0);
+    }
+}
+
 int main(void)
 {
     test_table_makespan_80();
     test_eft_matches_reference();
     test_eft_needs_rank_u();
+    test_eft_wait_matches_reference();
+    test_noise_is_shared_across_policies();
+    test_busy_core_shows_estimate_only();
     test_repeatable();
     test_bad_tables();
     test_table_accessors_without_table();

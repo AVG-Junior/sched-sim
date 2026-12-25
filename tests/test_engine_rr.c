@@ -268,9 +268,40 @@ static void test_accessors_reject_bad_input(void)
     CHECK(isinf(sim_eft(NULL, 0, 0)));
 }
 
+/* G4: tasks 0 and 3 both finish at t=4. Deciding once after both events lets the
+ * higher-ranked task 2 take the fast core 0 (makespan 10); deciding after each
+ * event would hand core 0 to task 1 first (makespan 14). Hand-derived. */
+static void test_g4_simultaneous_events(void)
+{
+    int so[5] = {0, 1, 1, 1, 2};
+    int sc[2] = {1, 2};
+    int po[5] = {0, 0, 1, 2, 2};
+    int pc[2] = {0, 3};
+    double rank[4] = {10, 1, 5, 8};
+    Dag d = {4, 2, so, sc, po, pc, NULL, NULL, NULL, rank};
+    Config cfg = {&d, 2, 0, 1, 0.0, &sched_policy_eft, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    char log[2048] = {0};
+    static const char expect[] = "t=0.000 DISPATCH task=0 core=0 start=0.000 finish=4.000\n"
+                                 "t=0.000 DISPATCH task=3 core=1 start=0.000 finish=4.000\n"
+                                 "t=4.000 FINISH task=0 core=0\n"
+                                 "t=4.000 FINISH task=3 core=1\n"
+                                 "t=4.000 DISPATCH task=2 core=0 start=4.000 finish=9.000\n"
+                                 "t=4.000 DISPATCH task=1 core=1 start=4.000 finish=10.000\n"
+                                 "t=9.000 FINISH task=2 core=0\n"
+                                 "t=10.000 FINISH task=1 core=1\n";
+    CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
+    CHECK(strcmp(log, expect) == 0);
+    if (strcmp(log, expect) != 0) {
+        (void)fprintf(stderr, "--- actual G4 log ---\n%s---------------------\n", log);
+    }
+    CHECK(fabs(r.makespan - 10.0) < 1e-9);
+}
+
 int main(void)
 {
     test_five_node_log();
+    test_g4_simultaneous_events();
     test_deadline_and_null_log();
     test_determinism();
     test_single_task_and_cores();
