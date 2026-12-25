@@ -4,8 +4,10 @@ on:
   # Every base branch: a PR stacked on another PR gets the same checks. Only main's
   # ruleset requires ci-gate, so a stacked PR can still be merged while red.
   pull_request:
-    # labeled/unlabeled: interface-guard reads PR labels, so re-run when they change
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # labeled/unlabeled: interface-guard reads PR labels, so re-run when they change.
+    # edited: a new base branch; the old result says nothing about it. (Title and
+    # description edits re-run as well.)
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:

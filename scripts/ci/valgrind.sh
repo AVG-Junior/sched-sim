@@ -27,4 +27,5 @@ check() {
     [ "$status" -eq 0 ]
 }
 export -f check
+# shellcheck disable=SC2016 # the inner bash expands $1
 printf '%s\0' "${runs[@]}" | xargs -0 -n 1 -P "$(nproc)" bash -c 'check "$1"' _
