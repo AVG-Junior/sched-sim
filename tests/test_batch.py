@@ -1,0 +1,61 @@
+"""End-to-end checks for native plan timing, paired trials and legacy CSV reports."""
+import csv
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = Path(sys.argv[1]).resolve()
+
+
+def read(path):
+    with path.open(encoding="utf-8", newline="") as file:
+        return list(csv.DictReader(file))
+
+
+def run(script, *args, success=True):
+    result = subprocess.run([sys.executable, "-B", str(ROOT / "experiments" / script), *map(str, args)],
+                            capture_output=True, text=True, check=False)
+    if (result.returncode == 0) != success:
+        raise AssertionError(result.stdout + result.stderr)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    data = root / "batch"
+    run("batch.py", "--build", BUILD, "--out", data, "--seeds", 3, 4, "--sigmas", 0, 0.3)
+    runs = {r["run_id"]: r for r in read(data / "runs.csv")}
+    settings = {r["run_id"]: r for r in read(data / "settings.csv")}
+    pairs = read(data / "paired.csv")
+    assert len(runs) == len(pairs) == 28 and runs.keys() == settings.keys()
+    for pair in pairs:
+        r = runs[pair["run_id"]]
+        m = settings[r["run_id"]]
+        ref = runs[pair["baseline_run_id"]]
+        assert r["seed"] == ref["seed"] and r["sigma"] == ref["sigma"]
+        assert m["case_id"] == settings[ref["run_id"]]["case_id"]
+        assert float(pair["delta_makespan_us"]) == float(r["makespan"]) - float(ref["makespan"])
+        offline = 0
+        if r["policy"].startswith("static-"):
+            offline = float(m["offline_plan_us"])
+            assert math.isfinite(offline) and offline >= 0
+            if float(r["sigma"]) == 0:
+                assert float(r["makespan"]) == {"static-heft": 80, "static-peft": 85}[r["policy"]]
+        else:
+            assert m["offline_plan_us"] == ""
+        assert math.isclose(float(pair["total_sched_us"]), offline + float(r["sched_time_us"]))
+    assert all(r["successes"] == r["pairs"] == "2" for r in read(data / "summary.csv"))
+    assert 'id="dataset"' in (data / "viewer.html").read_text(encoding="utf-8")
+    run("batch.py", "--build", BUILD, "--out", data, success=False)
+
+    legacy = root / "legacy"
+    run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)
+    old = read(legacy / "summary.csv")
+    assert sum(int(r["failures"]) for r in old) == 1
+    assert all(r["mean_offline_plan_us"] == r["mean_total_sched_us"] == "" for r in old)
+    with (data / "runs.csv").open("a", newline="", encoding="utf-8") as file:
+        csv.DictWriter(file, fieldnames=next(iter(runs.values())).keys()).writerow(next(iter(runs.values())))
+    run("analyze.py", data, "--out", root / "invalid", success=False)
+    assert not (root / "invalid").exists()

@@ -1,0 +1,56 @@
+# D-part 批次實驗與甘特圖
+
+## 執行實驗
+
+在 repo 根目錄的 Linux 或 WSL shell 執行，需要 CMake、C 編譯器和 Python 3。Python 分析與離線 GUI 均使用標準函式庫或瀏覽器內建功能。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+python3 experiments/batch.py --build build --out build/report
+```
+
+預設用論文的 10 任務、3 核心範例，交叉執行 5 個 seed、3 個 σ（0、0.3、0.8），以及 HEFT、PEFT、Round Robin、EFT、EFT-wait、weighted-idle、weighted-wait。同一組 7 個策略共用 DAG、核心設定、seed 及雜訊設定。每組依 seed 輪替第一個執行的策略，所有量測循序執行。預設實驗使用原始預估值，λ = 0、bias = 1。fixture 的任務 deadline 與單位運算功率是測試設定。
+
+每次執行指定一個新的輸出目錄。批次工具會先在暫存目錄跑完並產生報表，再一次發布結果。模擬器回報失敗時保留該筆 rc，基礎輸出或分析失敗則不發布半成品。
+
+```sh
+python3 experiments/batch.py --build build --out build/weight-sweep \
+  --seeds 11 12 13 --sigmas 0 0.1 0.5 --p-cores 1 \
+  --weights 0 0 0 --weights 2 1 0.5
+```
+
+三個權重依序為 β、γ、δ。每一組權重都會重跑七個策略，settings.csv 的權重欄位標記這組實驗條件，只有 weighted 使用這些數值。manifest.json 記錄工作負載與掃描軸。
+
+### 讀取 A 的 .dag 檔
+
+可以將 A 的 checkout 路徑交給 CMake，與本分支的模擬引擎一起建置。若已整合 A 的 `dag` target，建置系統會直接使用它。
+
+```sh
+git worktree add --detach ../sched-dag-a origin/feat/a-dag-module
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSCHED_DAG_SOURCE_DIR=../sched-dag-a
+cmake --build build -j
+python3 experiments/batch.py --build build --out build/file-report \
+  --dag ../sched-dag-a/data/heft_paper_10nodes.dag --seeds 1 2 --sigmas 0 0.4
+```
+
+`--dag` 可一次列多個不同檔名的圖。此 adapter 將每個執行成本欄對應到一個實體核心；`--p-cores` 標記前幾欄為 P，其餘為 E。跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
+
+## 量測與報表
+
+- **settings.csv** 以 `run_id` 接到引擎四份 CSV。`case_id` 識別同次配對試驗，`offline_plan_us` 是 HEFT／PEFT 呼叫建表函式的單調牆鐘時間，包含本次配置、演算法與暫存記憶體釋放。HEFT 讀取上游已算好的 rank_u；PEFT 的 OCT 計算在建表時間內。讀圖、預先計算 rank_u、輸出 CSV 和模擬執行都在建表計時區間之外。動態策略的此欄留空。
+- **paired.csv** 每個成功 run 一列。總排程耗時 = 離線建表 + 引擎線上決策耗時（runs.csv 的 `sched_time_us`）；動態策略只計線上決策。這是實際耗時，和模擬時間軸的 makespan 各自獨立。舊資料的靜態建表耗時缺失時，總耗時留空。
+- **summary.csv** 依 DAG、σ、P/E 數、成本權重、策略與 variant 分組，跨 seed 統計。列出嘗試、成功、失敗筆數，makespan 平均與樣本標準差、排程耗時、運算能耗、跨核邊及傳輸量。任務逾期率分母只計成功 run 中有 deadline 的任務。缺值與失敗 run 不計入平均，`total_sched_samples` 是具有完整耗時的樣本數。
+- **配對比較** 在同一 DAG、核心組態、seed、σ 與實驗條件下，以 dynamic-eft 為基準，weighted-wait 與 EFT-wait 則以 dynamic-eft-wait 為基準。`delta_makespan_us` = 策略 − 基準，負值代表較快。`speedup` = 基準 / 策略，大於 1 代表較快。勝、平、負根據 CSV 精度的 makespan；找不到唯一且成功的對照時，保留該筆策略結果並留空配對欄位。舊資料沒有 case_id 時，分析者須確認配對 run 使用相同工作負載與模型設定。
+
+既有引擎 CSV 也能獨立產生報表：
+
+```sh
+python3 experiments/analyze.py tests/expected/csv --out build/example-report
+```
+
+## 開啟與操作 GUI
+
+直接用瀏覽器開啟報表目錄中的 **viewer.html**。該檔已內嵌這批資料，可離線開啟。在 repo 中也可直接開啟 **gui/index.html**，按「匯入 CSV」同時選取同一批的 runs、tasks、cores、transfers 四個 CSV，選取 settings.csv 可顯示離線時間及總排程耗時。
+
+左側可依策略、DAG 或 run ID 搜尋。甘特圖每列是一顆核心，斜線區段是派工後等資料（dispatch 到 start），實色區段是運算（start 到 finish），虛線是靜態計畫。點選任務可查看資料到齊時間、截止時間、前驅任務和傳輸量。所有 task/core ID 沿用 CSV 的 0-based 編號，失敗的 run 會顯示錯誤碼。

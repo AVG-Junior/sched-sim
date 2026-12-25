@@ -3,6 +3,11 @@
 Discrete-event scheduling simulator. Module C: event engine + pluggable policies
 (`include/scheduler.h`, `src/`).
 
+Module D provides offline HEFT and PEFT, paired batch experiments, and an
+offline CSV and Gantt viewer. Build with CMake, then run
+`python3 experiments/batch.py --build build --out build/report` and open
+`build/report/viewer.html`. [Batch commands, timing definitions and GUI guide](docs/experiments.md)
+
 ## Local build and test
 
 ```bash
@@ -49,11 +54,25 @@ does not have that property.
 `tests/test_alloc.c` counts the library's own allocations: none after the simulation
 has started, and each one failing in turn must give `SCHED_ERR_NOMEM` without a leak.
 
-## HEFT regression (`regression_heft80`)
+## Static HEFT and PEFT (`regression_heft80`)
 
-Runs on the fixture in `tests/heft_fixture.c` (DAG, costs, rank_u written out by
-hand) until A's reader and D's schedule table land. Table mode: HEFT schedule at sigma = 0 must give makespan 80 and
-the per-task start/finish in `tests/expected/heft_example.txt`. Dynamic EFT must
+Module D's `sched_heft_build()` (`include/sched_heft.h`) builds an insertion-based
+HEFT schedule from `Dag.rank_u` and B's execution and communication estimates.
+`sched_peft_build()` (`include/sched_static.h`) computes the Optimistic Cost
+Table (OCT) as in [Arabnejad and Barbosa (2014)](https://doi.org/10.1109/TPDS.2013.57).
+It prioritizes ready tasks by mean OCT and selects the core minimizing earliest
+finish plus OCT. It uses the mean communication delay across distinct core
+pairs for the OCT and the selected core pair's delay for the actual placement.
+Both algorithms use insertion into idle slots and return a `StaticPlan`.
+Pass `&plan.table` as `Config.table` with `Config.policy = NULL`. The plan's
+per-task times can also be passed as `CsvRunInfo.planned_start` and
+`planned_finish`. Release it with `sched_static_free()` after the run and any CSV
+output.
+
+The regression builds and executes both plans on the fixture in
+`tests/heft_fixture.c`. At sigma = 0, the expected makespans on that DAG are 80
+for HEFT and 85 for PEFT. Every core and pair of times is checked against
+`tests/expected/heft_example.txt` and `tests/expected/peft_example.txt`. Dynamic EFT must
 match `tests/expected/eft_example.log` (makespan 76), and the variant that may
 wait for a faster busy core must match `tests/expected/eft_wait_example.log`
 (82). Those files are written by `tests/expected/gen_heft_examples.py`, which
@@ -68,8 +87,9 @@ finish; policies never see the true, noisy one.
 `run_traced()` (`include/sched_trace.h`) is `run()` plus a full record of the run;
 `csv_write_run()` (`include/sched_csv.h`) appends it to `runs.csv`, `tasks.csv`,
 `cores.csv` and `transfers.csv`. Columns and units: `docs/csv_format.md`. Sample
-files for the analysis scripts and the GUI: `tests/expected/csv/`, written by
-`gen_heft_examples.py` as well and compared byte for byte.
+files for the analysis scripts and the GUI: `tests/expected/csv/`, including the
+HEFT and PEFT plans. The generator writes the references and the regression
+compares the actual export byte for byte.
 
 ## Weighted cost and EMA (`weighted`, `regression_heft80`)
 

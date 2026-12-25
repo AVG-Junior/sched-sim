@@ -1,0 +1,2 @@
+# The simulator and reference generator compare these artifacts byte for byte.
+/tests/expected/** text eol=lf
