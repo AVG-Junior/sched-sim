@@ -1,0 +1,10 @@
+run_id,core,kind,n_tasks,busy,wait,idle,energy_dynamic,energy_idle
+heft-eft,0,P,2,18.000,31.000,27.000,18,
+heft-eft,1,E,4,40.000,26.000,10.000,40,
+heft-eft,2,E,4,48.000,0.000,28.000,48,
+heft-eft-wait,0,P,2,18.000,33.000,31.000,18,
+heft-eft-wait,1,E,4,43.000,28.000,11.000,43,
+heft-eft-wait,2,E,4,49.000,0.000,33.000,49,
+heft-static,0,P,2,18.000,33.000,29.000,18,
+heft-static,1,E,4,43.000,28.000,9.000,43,
+heft-static,2,E,4,49.000,0.000,31.000,49,

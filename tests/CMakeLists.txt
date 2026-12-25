@@ -30,6 +30,17 @@ target_compile_definitions(test_heft_example PRIVATE SCHED_EXPECTED_DIR="${CMAKE
 add_test(NAME regression_heft80 COMMAND test_heft_example)
 set_tests_properties(regression_heft80 PROPERTIES LABELS "regression")
 
+add_executable(test_trace test_trace.c)
+target_link_libraries(test_trace PRIVATE schedsim sched_flags)
+add_test(NAME trace COMMAND test_trace)
+set_tests_properties(trace PROPERTIES LABELS "unit")
+
+add_executable(test_csv test_csv.c)
+target_link_libraries(test_csv PRIVATE heft_fixture schedsim sched_flags)
+target_compile_definitions(test_csv PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/expected")
+add_test(NAME regression_csv COMMAND test_csv)
+set_tests_properties(regression_csv PROPERTIES LABELS "regression")
+
 # Pending acceptance tests. They exit 77 => reported as "Skipped" (visible in
 # ctest output), never as a silent pass. Replace each with the real test when
 # its dependency lands (see README "Pending gates").

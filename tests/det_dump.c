@@ -1,5 +1,5 @@
 /*
- * det_dump.c — prints event logs and results of the HEFT example for every
+ * det_dump.c — prints event logs, results and traces of the HEFT example for every
  * policy, several seeds and sigmas, with exact (hex) floating-point output.
  * Built twice (-O0 and -O2) by tests/CMakeLists.txt; det_compare.cmake
  * requires the two outputs to be byte-identical. sched_time_us is wall-clock
@@ -7,10 +7,31 @@
  */
 #include "heft_fixture.h"
 #include "sched_policies.h"
+#include "sched_trace.h"
 #include "scheduler.h"
 
 #include <stdint.h>
 #include <stdio.h>
+
+static int dump_trace(const RunTrace *tr)
+{
+    int bad = printf("volume=%a\n", tr->transfer_volume) < 0;
+    for (int i = 0; i < tr->v; i++) {
+        const TaskTrace *t = &tr->tasks[i];
+        bad |= printf("task %d %d %a %a %a %a %a %a %a\n", i, t->core, t->ready, t->dispatch,
+                      t->data_ready, t->start, t->finish, t->est, t->energy) < 0;
+    }
+    for (int j = 0; j < tr->n_cores; j++) {
+        const CoreTrace *c = &tr->cores[j];
+        bad |= printf("core %d %d %a %a %a %a\n", j, c->n_tasks, c->busy, c->wait, c->idle,
+                      c->energy) < 0;
+    }
+    for (int k = 0; k < tr->e; k++) {
+        const TransferTrace *x = &tr->transfers[k];
+        bad |= printf("edge %d %d %a %a\n", x->src, x->dst, x->start, x->arrive) < 0;
+    }
+    return bad;
+}
 
 static int dump(const char *name, const Config *cfg)
 {
@@ -21,12 +42,15 @@ static int dump(const char *name, const Config *cfg)
     if (fflush(stdout) != 0) {
         return 1;
     }
-    int rc = run(cfg, &r, stdout);
+    RunTrace tr;
+    int rc = run_traced(cfg, &r, stdout, &tr);
+    int bad = dump_trace(&tr);
+    run_trace_free(&tr);
     if (printf("rc=%d makespan=%a energy=%a migrations=%d deadline_miss=%d\n", rc, r.makespan,
                r.energy, r.migrations, r.deadline_miss) < 0) {
         return 1;
     }
-    return rc == SCHED_OK ? 0 : 1;
+    return rc == SCHED_OK ? bad : 1;
 }
 
 int main(void)

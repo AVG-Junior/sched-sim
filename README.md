@@ -27,11 +27,19 @@ hand) until A's reader and D's schedule table land. Table mode: HEFT schedule at
 the per-task start/finish in `tests/expected/heft_example.txt`. Dynamic EFT must
 match `tests/expected/eft_example.log` (makespan 76), and the variant that may
 wait for a faster busy core must match `tests/expected/eft_wait_example.log`
-(82). All three files are written by `tests/expected/gen_heft_examples.py`, which
+(82). Those files are written by `tests/expected/gen_heft_examples.py`, which
 shares no code with the engine; rerun it instead of editing them.
 
 With sigma > 0, `sim_core_free_at` / `sim_eft` report a busy core's *estimated*
 finish; policies never see the true, noisy one.
+
+## CSV output (`trace`, `regression_csv`)
+
+`run_traced()` (`include/sched_trace.h`) is `run()` plus a full record of the run;
+`csv_write_run()` (`include/sched_csv.h`) appends it to `runs.csv`, `tasks.csv`,
+`cores.csv` and `transfers.csv`. Columns and units: `docs/csv_format.md`. Sample
+files for the analysis scripts and the GUI: `tests/expected/csv/`, written by
+`gen_heft_examples.py` as well and compared byte for byte.
 
 ## Determinism (`determinism`)
 

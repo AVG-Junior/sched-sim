@@ -1,0 +1,5 @@
+run_id,dag_id,policy,variant,seed,sigma,n_p,n_e,v,e,rc,makespan,energy_dynamic,energy_idle,cross_core_edges,transfer_volume,task_deadline_miss,dag_deadline_miss,sched_time_us
+heft-eft,heft10,dynamic-eft,,1,0,1,2,10,15,0,76.000,106,,8,124,0,0,
+heft-eft-wait,heft10,dynamic-eft-wait,,1,0,1,2,10,15,0,82.000,110,,9,140,3,1,
+heft-static,heft10,static-heft,,1,0,1,2,10,15,0,80.000,110,,9,140,2,0,
+heft-bad-order,heft10,static-heft,bad-order,1,0,1,2,10,15,-3,,,,,,,,
