@@ -41,6 +41,13 @@ finish; policies never see the true, noisy one.
 files for the analysis scripts and the GUI: `tests/expected/csv/`, written by
 `gen_heft_examples.py` as well and compared byte for byte.
 
+## Weighted cost and EMA (`weighted`, `regression_heft80`)
+
+`sched_policy_weighted()` (`include/sched_cost.h`) picks the core with the smallest
+weighted cost; the formula is in `src/cost.c`, which module B owns. `run_with()`
+(`include/sched_options.h`) adds a bias of the estimates and the EMA correction,
+for any policy. Formula, comparison rules and open questions: `docs/cost_model.md`.
+
 ## Determinism (`determinism`)
 
 `tests/det_dump.c` runs the HEFT example for every policy, two seeds and three

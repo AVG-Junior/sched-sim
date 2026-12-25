@@ -57,6 +57,8 @@ double est_time(int task, int core);
 double actual_time(int task, int core);
 double energy(int task, int core, double dur);
 double comm_time(int src_core, int dst_core, double bytes);
+/* To be removed, do not implement: the engine never calls cost() or ema_update().
+ * The cost formula is in src/cost.c, EMA in the engine; see docs/cost_model.md. */
 double cost(const SimState *s, int task, int core); /* a*EFT + b*E + g*move + d*risk */
 void ema_update(int task, int core, double actual);
 
@@ -94,9 +96,11 @@ typedef struct {
 double sim_now(const SimState *s);
 const Dag *sim_dag(const SimState *s);
 int sim_n_cores(const SimState *s);
-int sim_core_is_perf(const SimState *s, int core);         /* 1 = P-core, 0 = E-core/invalid */
-int sim_core_busy(const SimState *s, int core);            /* invalid core => 1 (busy) */
-double sim_core_free_at(const SimState *s, int core);      /* invalid core => INFINITY */
+int sim_core_is_perf(const SimState *s, int core); /* 1 = P-core, 0 = E-core/invalid */
+int sim_core_busy(const SimState *s, int core);    /* invalid core => 1 (busy) */
+/* Busy core: its ESTIMATED finish, which may be earlier than sim_now() when the task
+ * runs longer than estimated. Invalid core => INFINITY. */
+double sim_core_free_at(const SimState *s, int core);
 int sim_task_core(const SimState *s, int task);            /* -1 until dispatched */
 double sim_task_finish(const SimState *s, int task);       /* AFT; INFINITY until DONE */
 uint64_t sim_ready_seq(const SimState *s, int task);       /* order in which tasks became ready */
@@ -108,7 +112,8 @@ int sim_table_pos(const SimState *s, int task);
 /* DAT(i,j) = max over preds p of AFT(p) + comm_time(core(p), j, bytes)*[core(p)!=j];
  * 0 for entry tasks; INFINITY if some predecessor is not DONE. */
 double sim_data_ready(const SimState *s, int task, int core);
-/* EFT(i,j) = max(now, free_at_j, DAT(i,j)) + est_time(i,j). Equals the HEFT
+/* EFT(i,j) = max(now, free_at_j, DAT(i,j)) + est_time(i,j), with the corrected
+ * estimate sim_est() (sched_cost.h) when EMA is on. Equals the HEFT
  * paper's formula for busy cores; for idle cores `now` replaces a stale free_at. */
 double sim_eft(const SimState *s, int task, int core);
 

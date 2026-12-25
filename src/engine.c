@@ -13,11 +13,16 @@
  *    occupy a core.
  *  - `migrations` counts DAG edges whose endpoints ran on different cores.
  *  - All events with the same timestamp are handled first, then the decision
- *    loop runs once (G4).
+ *    loop runs once (G4). Timestamps must be exactly equal: 0.1 + 0.2 and 0.3
+ *    are two events.
  *  - Actual time = est_time(task, core) * bias * noise[task]; noise is a
  *    lognormal multiplier drawn per seed before the loop (src/noise.c), bias
- *    is 1.0 until B3 is decided. B's actual_time() is no longer called.
- *  - Policies see a busy core's estimated finish (start + est_time), never the
+ *    comes from RunOptions (1.0 without one). B's actual_time(), cost() and
+ *    ema_update() are not called.
+ *  - EMA (RunOptions.ema_lambda): one ratio actual / est_time per (task type,
+ *    core), starting at 1.0 every run, updated with computing time only. It
+ *    corrects what policies see (sim_est), never the actual time.
+ *  - Policies see a busy core's estimated finish (start + sim_est), never the
  *    true one. A task running past its estimate counts as finishing "now".
  *  - Waiting (dispatch -> start) and computing (start -> finish) are recorded
  *    separately (G5); busy_time counts computing only.
@@ -25,8 +30,10 @@
  *    allows (eager). It never force-dispatches: an order that contradicts the
  *    DAG ends in SCHED_ERR_DEADLOCK.
  */
+#include "cost.h"
 #include "heap.h"
 #include "noise.h"
+#include "sched_options.h"
 #include "sched_policies.h"
 #include "scheduler.h"
 #include "trace.h"
@@ -91,7 +98,9 @@ typedef struct {
     uint64_t ready_seq;
     double t_ready, t_dispatch, t_data_ready;
     double act_start, act_finish;
-    double est, energy;
+    double est, est_ema; /* est_time; the same corrected by EMA at dispatch */
+    double bias, dur;    /* dur = est * bias * noise */
+    double energy;
 } TaskState;
 
 struct SimState {
@@ -112,6 +121,10 @@ struct SimState {
     uint64_t *core_dispatched; /* per core */
     int *tbl_core, *tbl_pos;   /* table mode: per task, else NULL */
     double *noise;             /* per-task lognormal multiplier, from cfg->seed */
+    const double *bias;        /* [n_types * n_cores] from RunOptions, or NULL */
+    double ema_lambda;
+    double *ema;       /* [n_types * n_cores] learned ratios; NULL = EMA off */
+    CostScales scales; /* NaN unless the policy is sched_policy_weighted */
     Heap events, ready;
     /* accumulated outputs */
     double energy;
@@ -270,7 +283,48 @@ double sim_eft(const SimState *s, int task, int core)
     if (start < dat) {
         start = dat;
     }
-    return start + est_time(task, core);
+    return start + sim_est(s, task, core);
+}
+
+/* Index into ema and bias; only used when one of them is set (types checked). */
+static size_t type_core(const SimState *s, int task, int core)
+{
+    size_t type = s->dag->task_type != NULL ? (size_t)s->dag->task_type[task] : 0;
+    return type * (size_t)s->n_cores + (size_t)core;
+}
+
+double sim_est(const SimState *s, int task, int core)
+{
+    if (!task_ok(s, task) || !core_ok(s, core)) {
+        return (double)INFINITY;
+    }
+    double est = est_time(task, core);
+    return s->ema != NULL ? est * s->ema[type_core(s, task, core)] : est;
+}
+
+double sim_cross_bytes(const SimState *s, int task, int core)
+{
+    if (!task_ok(s, task) || !core_ok(s, core)) {
+        return (double)INFINITY;
+    }
+    const Dag *d = s->dag;
+    double bytes = 0.0;
+    for (int k = d->pred_off[task]; k < d->pred_off[task + 1]; k++) {
+        int from = s->ts[d->pred[k]].core;
+        if (from < 0) {
+            return (double)INFINITY;
+        }
+        if (from != core) {
+            bytes += s->pred_bytes[k];
+        }
+    }
+    return bytes;
+}
+
+CostScales sim_cost_scales(const SimState *s)
+{
+    const CostScales none = {(double)NAN, (double)NAN, (double)NAN};
+    return s != NULL ? s->scales : none;
 }
 
 /* ---------- setup ---------- */
@@ -322,11 +376,46 @@ static int validate(const Config *cfg)
     if (!(cfg->sigma >= 0.0) || !isfinite(cfg->sigma)) {
         return SCHED_ERR_ARG;
     }
+    for (int i = 0; d->deadline != NULL && i < d->v; i++) {
+        if (isnan(d->deadline[i]) || d->deadline[i] <= -(double)INFINITY) {
+            return SCHED_ERR_ARG; /* +INFINITY = this task has no deadline */
+        }
+    }
     if (cfg->table != NULL) {
         return validate_table(cfg);
     }
     if (cfg->policy == NULL || cfg->policy->priority == NULL || cfg->policy->select_core == NULL) {
         return SCHED_ERR_ARG;
+    }
+    if (cfg->policy->select_core == sched_policy_table.select_core) {
+        return SCHED_ERR_ARG; /* forgotten table: would run one task at a time */
+    }
+    return sched_is_weighted(cfg->policy) ? sched_cost_check(cfg->policy->ctx) : SCHED_OK;
+}
+
+/* Needs a validated cfg. */
+static int validate_options(const Config *cfg, const RunOptions *o)
+{
+    const Dag *d = cfg->dag;
+    if (!(o->ema_lambda >= 0.0) || o->ema_lambda > 1.0) {
+        return SCHED_ERR_ARG;
+    }
+    if (o->bias == NULL && !(o->ema_lambda > 0.0)) {
+        return SCHED_OK; /* types are not used */
+    }
+    if (o->n_types <= 0) {
+        return SCHED_ERR_ARG;
+    }
+    for (int i = 0; d->task_type != NULL && i < d->v; i++) {
+        if (d->task_type[i] < 0 || d->task_type[i] >= o->n_types) {
+            return SCHED_ERR_ARG;
+        }
+    }
+    size_t n = (size_t)o->n_types * (size_t)(cfg->n_p + cfg->n_e);
+    for (size_t k = 0; o->bias != NULL && k < n; k++) {
+        if (!isfinite(o->bias[k]) || !(o->bias[k] > 0.0)) {
+            return SCHED_ERR_ARG;
+        }
     }
     return SCHED_OK;
 }
@@ -390,6 +479,50 @@ static int build_table(SimState *s)
     return SCHED_OK; /* core_off[n_cores] == v and no duplicates => all present */
 }
 
+/* Reference scales for the weighted cost, from base estimates only. */
+static int build_scales(SimState *s)
+{
+    const Dag *d = s->dag;
+    const double pairs = (double)d->v * (double)s->n_cores;
+    CostScales sum = {0.0, 0.0, 0.0};
+    for (int i = 0; i < d->v; i++) {
+        for (int j = 0; j < s->n_cores; j++) {
+            double est = est_time(i, j);
+            double en = energy(i, j, est);
+            if (!(est >= 0.0) || !(en >= 0.0)) {
+                return SCHED_ERR_VALUE;
+            }
+            sum.time += est;
+            sum.energy += en;
+        }
+    }
+    for (int k = 0; k < d->e; k++) {
+        sum.bytes += s->pred_bytes[k];
+    }
+    if (!isfinite(sum.time) || !isfinite(sum.energy) || !isfinite(sum.bytes)) {
+        return SCHED_ERR_VALUE;
+    }
+    s->scales = (CostScales){sum.time / pairs, sum.energy / pairs, sum.bytes / (double)d->v};
+    return SCHED_OK;
+}
+
+static int init_options(SimState *s, const RunOptions *o)
+{
+    s->bias = o->bias;
+    s->ema_lambda = o->ema_lambda;
+    if (o->ema_lambda > 0.0) {
+        size_t n = (size_t)o->n_types * (size_t)s->n_cores;
+        s->ema = alloc_array(n, sizeof *s->ema);
+        if (s->ema == NULL) {
+            return SCHED_ERR_NOMEM;
+        }
+        for (size_t k = 0; k < n; k++) {
+            s->ema[k] = 1.0;
+        }
+    }
+    return SCHED_OK;
+}
+
 static void sim_destroy(SimState *s)
 {
     if (s == NULL) {
@@ -406,10 +539,11 @@ static void sim_destroy(SimState *s)
     free(s->tbl_core);
     free(s->tbl_pos);
     free(s->noise);
+    free(s->ema);
     free(s);
 }
 
-static int sim_create(const Config *cfg, SimState **out)
+static int sim_create(const Config *cfg, const RunOptions *opts, SimState **out)
 {
     int rc = SCHED_ERR_NOMEM;
     SimState *s = calloc(1, sizeof *s);
@@ -422,6 +556,7 @@ static int sim_create(const Config *cfg, SimState **out)
     s->dag = cfg->dag;
     s->n_cores = cfg->n_p + cfg->n_e;
     s->n_idle = s->n_cores;
+    s->scales = sim_cost_scales(NULL);
     size_t v = (size_t)cfg->dag->v;
     size_t e = (size_t)cfg->dag->e;
     s->cores = alloc_array((size_t)s->n_cores, sizeof *s->cores);
@@ -456,6 +591,12 @@ static int sim_create(const Config *cfg, SimState **out)
     rc = build_pred_bytes(s);
     if (rc == SCHED_OK && cfg->table != NULL) {
         rc = build_table(s);
+    }
+    if (rc == SCHED_OK && opts != NULL) {
+        rc = init_options(s, opts);
+    }
+    if (rc == SCHED_OK && sched_is_weighted(s->pol)) {
+        rc = build_scales(s);
     }
     if (rc != SCHED_OK) {
         goto fail;
@@ -492,13 +633,26 @@ static int make_ready(SimState *s, int task)
     return heap_push(&s->ready, &it) == HEAP_OK ? SCHED_OK : SCHED_ERR_NOMEM;
 }
 
-/* Systematic per-(type, core) error factor (B3). 1.0 until decided; only data changes. */
+/* Systematic error of est_time (B3), per task type and core. */
 static double bias_factor(const SimState *s, int task, int core)
 {
-    (void)s;
-    (void)task;
-    (void)core;
-    return 1.0;
+    return s->bias != NULL ? s->bias[type_core(s, task, core)] : 1.0;
+}
+
+/* NaN would drop out of sim_data_ready()'s maximum and count as no delay. */
+static int comm_ok(const SimState *s, int task, int core)
+{
+    const Dag *d = s->dag;
+    for (int k = d->pred_off[task]; k < d->pred_off[task + 1]; k++) {
+        int from = s->ts[d->pred[k]].core;
+        if (from != core) {
+            double c = comm_time(from, core, s->pred_bytes[k]);
+            if (!isfinite(c) || c < 0.0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
 }
 
 static int dispatch(SimState *s, int task, int core)
@@ -509,8 +663,11 @@ static int dispatch(SimState *s, int task, int core)
 
     double dat = sim_data_ready(s, task, core);
     double est = est_time(task, core);
-    double dur = est * bias_factor(s, task, core) * s->noise[task];
-    if (!isfinite(dat) || !isfinite(dur) || dur < 0.0) {
+    double est_ema = sim_est(s, task, core);
+    double bias = bias_factor(s, task, core);
+    double dur = est * bias * s->noise[task];
+    if (!isfinite(dat) || !comm_ok(s, task, core) || !isfinite(dur) || dur < 0.0 ||
+        !isfinite(est_ema)) {
         return SCHED_ERR_VALUE;
     }
     double en = energy(task, core, dur);
@@ -538,11 +695,14 @@ static int dispatch(SimState *s, int task, int core)
     t->act_start = start;
     t->act_finish = ev.time;
     t->est = est;
+    t->est_ema = est_ema;
+    t->bias = bias;
+    t->dur = dur;
     t->energy = en;
     Core *c = &s->cores[core];
     c->busy = 1;
     c->running = task;
-    c->free_at = start + est; /* not ev.time: that would leak the noise to policies */
+    c->free_at = start + est_ema; /* not ev.time: that would leak the noise to policies */
     c->busy_time += dur;
     c->wait_time += start - s->now;
     c->energy += en;
@@ -664,6 +824,18 @@ static int decide_and_log(SimState *s, FILE *log, double *sched_ns)
     return rc != SCHED_OK ? rc : lrc;
 }
 
+/* r += lambda * (actual / est - r). Uses the stored duration: finish - start is
+ * rounded and would drift r away from 1.0 even without any error. Tasks with a
+ * zero estimate (virtual entry/exit) teach nothing. */
+static void learn(SimState *s, int task, int core)
+{
+    const TaskState *t = &s->ts[task];
+    if (s->ema != NULL && t->est > 0.0) {
+        double *r = &s->ema[type_core(s, task, core)];
+        *r += s->ema_lambda * (t->dur / t->est - *r);
+    }
+}
+
 static int handle_finish(SimState *s, const Event *ev, FILE *log)
 {
     SCHED_CHECK(!(ev->time < s->now));
@@ -677,6 +849,7 @@ static int handle_finish(SimState *s, const Event *ev, FILE *log)
     s->cores[core].free_at = s->now;
     s->n_idle++;
     s->n_done++;
+    learn(s, ev->task, core);
 
     int rc = SCHED_OK;
     if (log != NULL) {
@@ -720,6 +893,13 @@ static void check_timelines(const SimState *s, double makespan)
 
 /* ---------- entry point ---------- */
 
+/* LFT = D * ratio rounds differently from summed finish times, so a task that is
+ * exactly on time needs a tolerance; both errors scale with the whole schedule. */
+static int is_late(double finish, double lft, double makespan)
+{
+    return lft + 1e-9 * makespan < finish;
+}
+
 static void fill_result(const SimState *s, double sched_ns, Result *out)
 {
     const Dag *d = s->dag;
@@ -730,9 +910,9 @@ static void fill_result(const SimState *s, double sched_ns, Result *out)
         if (makespan < f) {
             makespan = f;
         }
-        if (d->deadline != NULL && d->deadline[i] < f) {
-            miss++;
-        }
+    }
+    for (int i = 0; d->deadline != NULL && i < d->v; i++) {
+        miss += is_late(s->ts[i].act_finish, d->deadline[i], makespan);
     }
     out->makespan = makespan;
     out->energy = s->energy;
@@ -741,7 +921,7 @@ static void fill_result(const SimState *s, double sched_ns, Result *out)
     out->deadline_miss = miss;
 }
 
-static void trace_tasks(const SimState *s, RunTrace *tr)
+static void trace_tasks(const SimState *s, double makespan, RunTrace *tr)
 {
     const Dag *d = s->dag;
     tr->task_miss = -1;
@@ -758,6 +938,8 @@ static void trace_tasks(const SimState *s, RunTrace *tr)
         o->start = t->act_start;
         o->finish = t->act_finish;
         o->est = t->est;
+        o->est_ema = t->est_ema;
+        o->bias = t->bias;
         o->energy = t->energy;
         o->core = t->core;
         tr->cores[t->core].n_tasks++;
@@ -767,7 +949,7 @@ static void trace_tasks(const SimState *s, RunTrace *tr)
             continue;
         }
         o->lft = d->deadline[i];
-        o->miss = o->lft < o->finish;
+        o->miss = is_late(o->finish, o->lft, makespan);
         tr->task_miss = (tr->task_miss < 0 ? 0 : tr->task_miss) + o->miss;
         if (d->succ_off[i] == d->succ_off[i + 1] && tr->dag_miss < o->miss) {
             tr->dag_miss = o->miss;
@@ -813,7 +995,7 @@ static void fill_trace(const SimState *s, double makespan, RunTrace *tr)
         o->idle = idle > 0.0 ? idle : 0.0; /* rounding can leave a tiny negative rest */
         o->energy = c->energy;
     }
-    trace_tasks(s, tr);
+    trace_tasks(s, makespan, tr);
     trace_transfers(s, tr);
 }
 
@@ -824,6 +1006,12 @@ int run(const Config *cfg, Result *out, FILE *event_log)
 
 int run_traced(const Config *cfg, Result *out, FILE *event_log, RunTrace *trace)
 {
+    return run_with(cfg, NULL, out, event_log, trace);
+}
+
+int run_with(const Config *cfg, const RunOptions *opts, Result *out, FILE *event_log,
+             RunTrace *trace)
+{
     if (trace != NULL) {
         memset(trace, 0, sizeof *trace);
     }
@@ -832,11 +1020,14 @@ int run_traced(const Config *cfg, Result *out, FILE *event_log, RunTrace *trace)
     }
     memset(out, 0, sizeof *out);
     int rc = validate(cfg);
+    if (rc == SCHED_OK && opts != NULL) {
+        rc = validate_options(cfg, opts);
+    }
     if (rc != SCHED_OK) {
         return rc;
     }
     SimState *s = NULL;
-    rc = sim_create(cfg, &s);
+    rc = sim_create(cfg, opts, &s);
     if (rc != SCHED_OK) {
         return rc;
     }

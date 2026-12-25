@@ -1,10 +1,17 @@
 /* heft_fixture.c — see heft_fixture.h. */
 #include "heft_fixture.h"
 
+#include <math.h>
+
 /* ---- B test doubles ---- */
 const double heft_w[HEFT_NT][HEFT_NC] = {{14, 16, 9},  {13, 19, 18}, {11, 13, 19}, {13, 8, 17},
                                          {12, 13, 10}, {13, 16, 9},  {7, 15, 11},  {5, 11, 14},
                                          {18, 12, 20}, {21, 7, 16}};
+
+double heft_power[HEFT_NC] = {1, 1, 1};
+int heft_type[HEFT_NT] = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0};
+double heft_lft[HEFT_NT] = {10, 40, 30, 26, 40, 40, (double)INFINITY, 60, 68, 80};
+const double heft_bias[HEFT_NTYPES * HEFT_NC] = {1, 1.25, 1.25, 1.25, 1.25, 2, 2, 1, 0.5};
 
 double est_time(int task, int core)
 {
@@ -17,8 +24,7 @@ double actual_time(int task, int core)
 double energy(int task, int core, double dur)
 {
     (void)task;
-    (void)core;
-    return dur;
+    return heft_power[core] * dur;
 }
 double comm_time(int src_core, int dst_core, double bytes)
 {

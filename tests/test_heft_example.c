@@ -7,10 +7,14 @@
  *    expected files come from tests/expected/gen_heft_examples.py, which shares
  *    no code with the engine.
  *  - With sigma > 0, policies must not see a busy core's true finish time.
+ *  - The weighted-cost policy, without and with bias + EMA, must reproduce
+ *    weighted_example.log and weighted_ema_example.log (same script).
  * Fixture and B test doubles: tests/heft_fixture.c.
  */
 #include "heft_fixture.h"
 #include "noise.h"
+#include "sched_cost.h"
+#include "sched_options.h"
 #include "sched_policies.h"
 #include "scheduler.h"
 
@@ -100,13 +104,14 @@ static int parse_expected(const char *line, int *task, int *proc, double *ast, d
     return p != NULL;
 }
 
-static int run_logged(const Config *cfg, Result *res, char *buf, size_t cap)
+static int run_logged_with(const Config *cfg, const RunOptions *opts, Result *res, char *buf,
+                           size_t cap)
 {
     FILE *f = tmpfile();
     if (f == NULL) {
         return SCHED_ERR_IO;
     }
-    int rc = run(cfg, res, f);
+    int rc = run_with(cfg, opts, res, f, NULL);
     size_t n = 0;
     if (fseek(f, 0, SEEK_SET) == 0) {
         n = fread(buf, 1, cap - 1, f);
@@ -114,6 +119,11 @@ static int run_logged(const Config *cfg, Result *res, char *buf, size_t cap)
     buf[n] = '\0';
     (void)fclose(f);
     return rc;
+}
+
+static int run_logged(const Config *cfg, Result *res, char *buf, size_t cap)
+{
+    return run_logged_with(cfg, NULL, res, buf, cap);
 }
 
 static size_t read_file(const char *name, char *buf, size_t cap)
@@ -416,6 +426,61 @@ static void test_busy_core_shows_estimate_only(void)
     }
 }
 
+/* Static schedules must get the same bias as the dynamic policies; EMA changes
+ * only what the scheduler believes, so it must not move a table run. */
+static void test_table_with_bias(void)
+{
+    Dag d = heft_make_dag(0);
+    d.task_type = heft_type;
+    StaticSchedule t = heft_make_table();
+    Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
+    double makespan[2] = {0, 0};
+    for (int ema = 0; ema <= 1; ema++) {
+        const RunOptions opts = {ema ? 0.25 : 0, heft_bias, HEFT_NTYPES};
+        Result r = {0, 0, 0, 0, 0};
+        RunTrace tr;
+        CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
+        CHECK(tr.v == NT);
+        for (int i = 0; i < tr.v; i++) {
+            const TaskTrace *x = &tr.tasks[i];
+            const double b = heft_bias[heft_type[i] * NC + x->core];
+            CHECK(near(x->bias, b) && near(x->finish - x->start, heft_w[i][x->core] * b));
+        }
+        run_trace_free(&tr);
+        makespan[ema] = r.makespan;
+    }
+    CHECK(fabs(makespan[0] - 80.0) > 1.0 && near(makespan[0], makespan[1]));
+}
+
+/* Types, deadlines and unequal power, so that every cost term matters. */
+static void test_weighted_matches_reference(void)
+{
+    static char log[LOGCAP];
+    static char exp[LOGCAP];
+    Dag d = heft_make_dag(1);
+    d.task_type = heft_type;
+    d.deadline = heft_lft;
+    const CostParams plain = {0.5, 2, 1, 1, NULL};
+    const CostParams biased = {1.5, 1.5, 2, 1, NULL};
+    Policy pol = sched_policy_weighted(&plain);
+    Config cfg = {&d, NC, 0, 1, 0.0, &pol, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    heft_power[0] = 3;
+    CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
+    CHECK(read_file("weighted_example.log", exp, sizeof exp) > 0 && strcmp(log, exp) == 0);
+    CHECK(near(r.makespan, 89));
+
+    pol = sched_policy_weighted(&biased);
+    RunOptions opts = {0.25, heft_bias, HEFT_NTYPES};
+    CHECK(run_logged_with(&cfg, &opts, &r, log, sizeof log) == SCHED_OK);
+    CHECK(read_file("weighted_ema_example.log", exp, sizeof exp) > 0 && strcmp(log, exp) == 0);
+    CHECK(near(r.makespan, 102.25));
+    opts.ema_lambda = 0;
+    CHECK(run_with(&cfg, &opts, &r, NULL, NULL) == SCHED_OK);
+    CHECK(near(r.makespan, 123));
+    heft_power[0] = 1;
+}
+
 int main(void)
 {
     test_table_makespan_80();
@@ -424,6 +489,8 @@ int main(void)
     test_eft_wait_matches_reference();
     test_noise_is_shared_across_policies();
     test_busy_core_shows_estimate_only();
+    test_table_with_bias();
+    test_weighted_matches_reference();
     test_repeatable();
     test_bad_tables();
     test_table_accessors_without_table();

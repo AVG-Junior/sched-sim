@@ -24,10 +24,13 @@ static int failures;
 /* ---- B test doubles ---- */
 static const double diamond_w[4][2] = {{2, 3}, {3, 5}, {4, 6}, {1, 2}};
 static int use_diamond;
+static double time_scale = 1.0; /* 0.7 makes sums of times inexact */
+static double comm_bad;         /* not 0: returned for every transfer between cores */
 
 double est_time(int task, int core)
 {
-    return use_diamond ? diamond_w[task][core] : 1.0 + (double)((task * 7 + core * 5) % 11);
+    return use_diamond ? diamond_w[task][core]
+                       : time_scale * (1.0 + (double)((task * 7 + core * 5) % 11));
 }
 double actual_time(int task, int core)
 {
@@ -41,7 +44,10 @@ double energy(int task, int core, double dur)
 }
 double comm_time(int src_core, int dst_core, double bytes)
 {
-    return src_core == dst_core ? 0.0 : 1.0 + bytes / 2.0;
+    if (src_core == dst_core) {
+        return 0.0;
+    }
+    return comm_bad < 0.0 || comm_bad > 0.0 || isnan(comm_bad) ? comm_bad : 1.0 + bytes / 2.0;
 }
 double cost(const SimState *s, int task, int core)
 {
@@ -91,11 +97,11 @@ static Dag diamond(void)
 static void test_diamond(void)
 {
     static const TaskTrace want[4] = {
-        /* ready dispatch start finish data_ready est energy lft core miss */
-        {0, 0, 0, 2, 0, 2, 4, 2, 0, 0},
-        {2, 2, 2, 5, 2, 3, 6, 4, 0, 1},
-        {2, 2, 8, 14, 8, 6, 12, 0, 1, -1},
-        {14, 14, 19, 20, 19, 1, 2, 19.5, 0, 1},
+        /* ready dispatch start finish data_ready est energy lft core miss est_ema bias */
+        {0, 0, 0, 2, 0, 2, 4, 2, 0, 0, 2, 1},
+        {2, 2, 2, 5, 2, 3, 6, 4, 0, 1, 3, 1},
+        {2, 2, 8, 14, 8, 6, 12, 0, 1, -1, 6, 1},
+        {14, 14, 19, 20, 19, 1, 2, 19.5, 0, 1, 1, 1},
     };
     static const CoreTrace want_core[2] = {{6, 5, 9, 12, 1, 3}, {6, 6, 8, 12, 0, 1}};
     static const TransferTrace want_edge[4] = {{4, 2, 2, 0, 1, 0, 0},
@@ -122,6 +128,7 @@ static void test_diamond(void)
         CHECK(same(g->start, w->start) && same(g->finish, w->finish));
         CHECK(same(g->data_ready, w->data_ready) && same(g->est, w->est));
         CHECK(same(g->energy, w->energy) && g->core == w->core && g->miss == w->miss);
+        CHECK(same(g->est_ema, w->est_ema) && same(g->bias, w->bias));
         CHECK(i == 2 ? isinf(g->lft) : same(g->lft, w->lft));
     }
     for (int j = 0; j < 2; j++) {
@@ -169,6 +176,43 @@ static void test_failures(void)
     CHECK(tr.e == 0 && tr.v == 4 && same(tr.transfer_volume, 0));
     CHECK(tr.task_miss == -1 && tr.dag_miss == -1);
     run_trace_free(&tr);
+}
+
+/* Bad input must fail, not give a plausible schedule. */
+static void test_bad_values(void)
+{
+    static const double bad[3] = {(double)NAN, -1, (double)INFINITY};
+    static double lft[4] = {1, 1, 1, 1};
+    Dag d = diamond();
+    StaticSchedule t = {4, 2, d_core_off, d_seq};
+    Config cfg = {&d, 1, 1, 1, 0.0, NULL, &t};
+    Result r;
+    RunTrace tr;
+    use_diamond = 1;
+    for (int k = 0; k < 3; k++) {
+        comm_bad = bad[k];
+        CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
+    }
+    comm_bad = 0;
+    d.deadline = lft;
+    for (int k = 0; k < 4; k++) {
+        lft[k] = (double)NAN;
+        CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
+        lft[k] = -(double)INFINITY;
+        CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
+        lft[k] = -1; /* odd, but a deadline: always missed */
+        CHECK(run(&cfg, &r, NULL) == SCHED_OK && r.deadline_miss >= 1);
+        lft[k] = (double)INFINITY;
+        CHECK(run(&cfg, &r, NULL) == SCHED_OK && r.deadline_miss == 3 - k);
+    }
+    /* The table policy, or a copy of it, without a table. */
+    Policy copy = sched_policy_table;
+    cfg.policy = &sched_policy_table;
+    CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+    cfg.table = NULL;
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
+    cfg.policy = &copy;
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
 }
 
 /* ---- 40 tasks: edges u -> 2u+1, 2u+2, u+5 ---- */
@@ -330,8 +374,56 @@ static void test_noisy_runs(void)
     }
 }
 
+/* A chain on one core whose deadlines leave no slack, with A's formula
+ * LFT(i) = D * (rank_max - work after i) / rank_max and D = rank_max. */
+static void test_on_time_is_not_a_miss(void)
+{
+    static int soff[BV + 1];
+    static int succ[BV];
+    static int poff[BV + 1];
+    static int pred[BV];
+    static double after[BV];
+    static double lft[BV];
+    use_diamond = 0;
+    time_scale = 0.7;
+    for (int i = 0; i < BV; i++) {
+        soff[i] = i;
+        succ[i] = i + 1;
+        poff[i] = i > 0 ? i - 1 : 0;
+        pred[i] = i;
+    }
+    soff[BV] = BV - 1;
+    poff[BV] = BV - 1;
+    after[BV - 1] = 0;
+    for (int i = BV - 2; i >= 0; i--) {
+        after[i] = after[i + 1] + est_time(i + 1, 0);
+    }
+    const double max = after[0] + est_time(0, 0);
+    Dag d = {BV, BV - 1, soff, succ, poff, pred, NULL, NULL, lft, NULL};
+    Config cfg = {&d, 1, 0, 1, 0.0, &sched_policy_rr, NULL};
+    for (int late = 0; late <= 1; late++) { /* then one part in a million too late */
+        for (int i = 0; i < BV; i++) {
+            lft[i] = max * ((max - after[i]) / max) * (late ? 1 - 1e-6 : 1);
+        }
+        Result r;
+        RunTrace tr;
+        CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+        int above = 0;
+        for (int i = 0; i < tr.v; i++) {
+            above += tr.tasks[i].lft < tr.tasks[i].finish;
+        }
+        CHECK(above > 0); /* else rounding never mattered and this tests nothing */
+        CHECK(r.deadline_miss == (late ? BV : 0));
+        CHECK(tr.task_miss == r.deadline_miss && tr.dag_miss == late);
+        run_trace_free(&tr);
+    }
+    time_scale = 1.0;
+}
+
 int main(void)
 {
+    test_bad_values();
+    test_on_time_is_not_a_miss();
     test_diamond();
     test_failures();
     test_noisy_runs();

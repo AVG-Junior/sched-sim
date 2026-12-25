@@ -35,6 +35,12 @@ target_link_libraries(test_trace PRIVATE schedsim sched_flags)
 add_test(NAME trace COMMAND test_trace)
 set_tests_properties(trace PROPERTIES LABELS "unit")
 
+add_executable(test_weighted test_weighted.c)
+target_include_directories(test_weighted PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_weighted PRIVATE schedsim sched_flags)
+add_test(NAME weighted COMMAND test_weighted)
+set_tests_properties(weighted PROPERTIES LABELS "unit")
+
 add_executable(test_csv test_csv.c)
 target_link_libraries(test_csv PRIVATE heft_fixture schedsim sched_flags)
 target_compile_definitions(test_csv PRIVATE SCHED_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/expected")

@@ -5,7 +5,9 @@
  * write errors.
  */
 #include "heft_fixture.h"
+#include "sched_cost.h"
 #include "sched_csv.h"
+#include "sched_options.h"
 #include "sched_policies.h"
 
 #include <math.h>
@@ -69,11 +71,12 @@ static int all_empty(const CsvFiles *c)
 }
 
 /* Runs cfg and appends it; wall-clock time is blanked unless keep_time. */
-static int append(const CsvFiles *c, const CsvRunInfo *info, const Config *cfg, int keep_time)
+static int append(const CsvFiles *c, const CsvRunInfo *info, const Config *cfg,
+                  const RunOptions *opts, int keep_time)
 {
     Result r = {0, 0, 0, 0, 0};
     RunTrace tr;
-    int rc = run_traced(cfg, &r, NULL, &tr);
+    int rc = run_with(cfg, opts, &r, NULL, &tr);
     if (!keep_time) {
         r.sched_time_us = (double)NAN;
     }
@@ -81,10 +84,6 @@ static int append(const CsvFiles *c, const CsvRunInfo *info, const Config *cfg, 
     run_trace_free(&tr);
     return rc;
 }
-
-/* Same inputs as N_PERF, TYPE and LFT in gen_heft_examples.py. */
-static int task_type[HEFT_NT] = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0};
-static double lft[HEFT_NT] = {10, 40, 30, 26, 40, 40, (double)INFINITY, 60, 68, 80};
 
 static void test_golden(void)
 {
@@ -96,8 +95,8 @@ static void test_golden(void)
     static char got[CAP];
     static char want[CAP];
     Dag d = heft_make_dag(1);
-    d.task_type = task_type;
-    d.deadline = lft;
+    d.task_type = heft_type; /* n_p = 1, n_e = 2 below: N_PERF in the generator */
+    d.deadline = heft_lft;
     StaticSchedule t = heft_make_table();
     int bad_seq[HEFT_NT] = {1, 7, 3, 5, 8, 9, 2, 0, 4, 6}; /* n3 before its predecessor n1 */
     StaticSchedule bad = t;
@@ -108,17 +107,26 @@ static void test_golden(void)
         CHECK(csv_write_headers(&c) == SCHED_OK);
         Config cfg = {&d, 1, 2, 1, 0.0, &sched_policy_eft, NULL};
         CsvRunInfo info = {"heft-eft", "heft10", NULL, NULL, NULL, NULL};
-        CHECK(append(&c, &info, &cfg, 0) == SCHED_OK);
+        CHECK(append(&c, &info, &cfg, NULL, 0) == SCHED_OK);
         cfg.policy = &sched_policy_eft_wait;
         info.run_id = "heft-eft-wait";
-        CHECK(append(&c, &info, &cfg, 0) == SCHED_OK);
+        CHECK(append(&c, &info, &cfg, NULL, 0) == SCHED_OK);
         cfg.policy = NULL;
         cfg.table = &t;
         CsvRunInfo st = {"heft-static", "heft10", "static-heft", NULL, plan_start, plan_finish};
-        CHECK(append(&c, &st, &cfg, 0) == SCHED_OK);
+        CHECK(append(&c, &st, &cfg, NULL, 0) == SCHED_OK);
         cfg.table = &bad;
         CsvRunInfo fail = {"heft-bad-order", "heft10", "static-heft", "bad-order", NULL, NULL};
-        CHECK(append(&c, &fail, &cfg, 0) == SCHED_ERR_DEADLOCK);
+        CHECK(append(&c, &fail, &cfg, NULL, 0) == SCHED_ERR_DEADLOCK);
+        const CostParams cp = {1.5, 1.5, 2, 1, NULL};
+        Policy pol = sched_policy_weighted(&cp);
+        const RunOptions opts = {0.25, heft_bias, HEFT_NTYPES};
+        CsvRunInfo we = {"heft-weighted-ema", "heft10", NULL, "wait-ema", NULL, NULL};
+        cfg.table = NULL;
+        cfg.policy = &pol;
+        heft_power[0] = 3;
+        CHECK(append(&c, &we, &cfg, &opts, 0) == SCHED_OK);
+        heft_power[0] = 1;
 
         FILE *f[NF] = {c.runs, c.tasks, c.cores, c.transfers};
         for (int i = 0; i < NF; i++) {
@@ -145,7 +153,7 @@ static const char *runs_row(const Config *cfg, int keep_time, char *buf)
     CHECK(c.runs != NULL);
     buf[0] = '\0';
     if (c.runs != NULL) {
-        (void)append(&c, &info, cfg, keep_time);
+        (void)append(&c, &info, cfg, NULL, keep_time);
         (void)slurp(c.runs, buf);
         (void)fclose(c.runs);
     }

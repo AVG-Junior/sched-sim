@@ -6,6 +6,8 @@
  * and is not printed.
  */
 #include "heft_fixture.h"
+#include "sched_cost.h"
+#include "sched_options.h"
 #include "sched_policies.h"
 #include "sched_trace.h"
 #include "scheduler.h"
@@ -18,8 +20,8 @@ static int dump_trace(const RunTrace *tr)
     int bad = printf("volume=%a\n", tr->transfer_volume) < 0;
     for (int i = 0; i < tr->v; i++) {
         const TaskTrace *t = &tr->tasks[i];
-        bad |= printf("task %d %d %a %a %a %a %a %a %a\n", i, t->core, t->ready, t->dispatch,
-                      t->data_ready, t->start, t->finish, t->est, t->energy) < 0;
+        bad |= printf("task %d %d %a %a %a %a %a %a %a %a\n", i, t->core, t->ready, t->dispatch,
+                      t->data_ready, t->start, t->finish, t->est, t->energy, t->est_ema) < 0;
     }
     for (int j = 0; j < tr->n_cores; j++) {
         const CoreTrace *c = &tr->cores[j];
@@ -33,7 +35,7 @@ static int dump_trace(const RunTrace *tr)
     return bad;
 }
 
-static int dump(const char *name, const Config *cfg)
+static int dump(const char *name, const Config *cfg, const RunOptions *opts)
 {
     Result r = {0, 0, 0, 0, 0};
     if (printf("== %s seed=%llu sigma=%a\n", name, (unsigned long long)cfg->seed, cfg->sigma) < 0) {
@@ -43,7 +45,7 @@ static int dump(const char *name, const Config *cfg)
         return 1;
     }
     RunTrace tr;
-    int rc = run_traced(cfg, &r, stdout, &tr);
+    int rc = run_with(cfg, opts, &r, stdout, &tr);
     int bad = dump_trace(&tr);
     run_trace_free(&tr);
     if (printf("rc=%d makespan=%a energy=%a migrations=%d deadline_miss=%d\n", rc, r.makespan,
@@ -57,6 +59,12 @@ int main(void)
 {
     Dag d = heft_make_dag(1);
     StaticSchedule t = heft_make_table();
+    Dag typed = d;
+    typed.task_type = heft_type;
+    typed.deadline = heft_lft;
+    const CostParams cp = {1.5, 1.5, 2, 1, NULL};
+    const Policy weighted = sched_policy_weighted(&cp);
+    const RunOptions ema = {0.3, heft_bias, HEFT_NTYPES};
     const Policy *pols[3] = {&sched_policy_rr, &sched_policy_eft, &sched_policy_eft_wait};
     const uint64_t seeds[2] = {1, 7};
     const double sigmas[3] = {0.0, 0.3, 0.8};
@@ -65,10 +73,15 @@ int main(void)
         for (int gi = 0; gi < 3; gi++) {
             for (int k = 0; k < 3; k++) {
                 Config cfg = {&d, HEFT_NC, 0, seeds[si], sigmas[gi], pols[k], NULL};
-                bad |= dump(pols[k]->name, &cfg);
+                bad |= dump(pols[k]->name, &cfg, NULL);
             }
             Config tc = {&d, HEFT_NC, 0, seeds[si], sigmas[gi], NULL, &t};
-            bad |= dump("static-table", &tc);
+            bad |= dump("static-table", &tc, NULL);
+            tc.dag = &typed;
+            bad |= dump("static-table-bias", &tc, &ema);
+            Config wc = {&typed, HEFT_NC, 0, seeds[si], sigmas[gi], &weighted, NULL};
+            bad |= dump("weighted", &wc, NULL);
+            bad |= dump("weighted-ema", &wc, &ema);
         }
     }
     return bad;
