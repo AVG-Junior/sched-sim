@@ -67,6 +67,7 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
     const Policy wait = sched_policy_weighted(&wait_weights);
     const Strategy strategies[] = {{"static-heft", NULL, NULL, sched_heft_build},
                                    {"static-peft", NULL, NULL, sched_peft_build},
+                                   {"static-cpop", NULL, NULL, sched_cpop_build},
                                    {"round-robin", NULL, &sched_policy_rr, NULL},
                                    {"dynamic-eft", NULL, &sched_policy_eft, NULL},
                                    {"dynamic-eft-wait", NULL, &sched_policy_eft_wait, NULL},

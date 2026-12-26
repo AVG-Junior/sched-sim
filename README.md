@@ -3,7 +3,7 @@
 Discrete-event scheduling simulator. Module C: event engine + pluggable policies
 (`include/scheduler.h`, `src/`).
 
-Module D provides offline HEFT and PEFT, paired batch experiments, and an
+Module D provides offline HEFT, PEFT and CPOP, paired batch experiments, and an
 offline CSV and Gantt viewer. Build with CMake, then run
 `python3 experiments/batch.py --build build --out build/report` and open
 `build/report/viewer.html`. [Batch commands, timing definitions and GUI guide](docs/experiments.md)
@@ -54,7 +54,7 @@ does not have that property.
 `tests/test_alloc.c` counts the library's own allocations: none after the simulation
 has started, and each one failing in turn must give `SCHED_ERR_NOMEM` without a leak.
 
-## Static HEFT and PEFT (`regression_heft80`)
+## Static HEFT, PEFT and CPOP (`regression_heft80`)
 
 Module D's `sched_heft_build()` (`include/sched_heft.h`) builds an insertion-based
 HEFT schedule from `Dag.rank_u` and B's execution and communication estimates.
@@ -63,7 +63,11 @@ Table (OCT) as in [Arabnejad and Barbosa (2014)](https://doi.org/10.1109/TPDS.20
 It prioritizes ready tasks by mean OCT and selects the core minimizing earliest
 finish plus OCT. It uses the mean communication delay across distinct core
 pairs for the OCT and the selected core pair's delay for the actual placement.
-Both algorithms use insertion into idle slots and return a `StaticPlan`.
+The three algorithms use insertion into idle slots and return a `StaticPlan`.
+`sched_cpop_build()` computes upward and downward ranks, maps one critical path
+to the core with the lowest cumulative computation cost, and places other
+tasks by earliest finish. Its paper example must reproduce makespan 86 and
+place n1, n2, n9 and n10 on P2.
 Pass `&plan.table` as `Config.table` with `Config.policy = NULL`. The plan's
 per-task times can also be passed as `CsvRunInfo.planned_start` and
 `planned_finish`. Release it with `sched_static_free()` after the run and any CSV

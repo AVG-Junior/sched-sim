@@ -25,6 +25,10 @@ typedef struct {
  * fresh or freed output. Keep the plan alive while using its table or times. */
 int sched_peft_build(const Dag *dag, int n_cores, StaticPlan *out);
 
+/* CPOP: prioritize by upward + downward rank and map one critical path to
+ * the core with the lowest cumulative execution cost. Same ownership as PEFT. */
+int sched_cpop_build(const Dag *dag, int n_cores, StaticPlan *out);
+
 /* Releases a built plan and zeroes it. NULL and an empty plan are safe. */
 void sched_static_free(StaticPlan *plan);
 

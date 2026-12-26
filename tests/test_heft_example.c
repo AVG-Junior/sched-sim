@@ -188,6 +188,33 @@ static void test_static_example(Dag d, int (*build)(const Dag *, int, StaticPlan
     sched_static_free(&plan);
 }
 
+static void test_cpop_paper_example(void)
+{
+    Dag d = heft_make_dag(0);
+    StaticPlan plan;
+    int rc = sched_cpop_build(&d, NC, &plan);
+    CHECK(rc == SCHED_OK);
+    if (rc != SCHED_OK) {
+        return;
+    }
+    CHECK(fabs(plan.makespan - 86.0) < 1e-9);
+    const Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
+    Result result = {0};
+    RunTrace trace = {0};
+    rc = run_traced(&cfg, &result, NULL, &trace);
+    CHECK(rc == SCHED_OK);
+    if (rc == SCHED_OK) {
+        CHECK(fabs(result.makespan - 86.0) < 1e-9);
+        /* The paper's critical path is n1, n2, n9, n10 on P2 (core 1). */
+        const int critical[] = {0, 1, 8, 9};
+        for (size_t i = 0; i < sizeof critical / sizeof critical[0]; i++) {
+            CHECK(trace.tasks[critical[i]].core == 1);
+        }
+    }
+    run_trace_free(&trace);
+    sched_static_free(&plan);
+}
+
 static void test_peft_reverse_ids(void)
 {
     /* The OCT traversal follows dependencies, even when task ids run backwards. */
@@ -491,6 +518,7 @@ int main(void)
 {
     test_static_example(heft_make_dag(1), sched_heft_build, "heft_example.txt", 80.0);
     test_static_example(heft_make_dag(0), sched_peft_build, "peft_example.txt", 85.0);
+    test_cpop_paper_example();
     test_peft_reverse_ids();
     test_eft_matches_reference();
     test_eft_needs_rank_u();

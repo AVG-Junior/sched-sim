@@ -12,13 +12,13 @@
   const numeric = new Set(("sigma n_p n_e v e rc makespan energy_dynamic sched_time_us cross_core_edges " +
     "task core dispatch start finish planned_start planned_finish ready data_ready lft miss busy wait idle " +
     "src dst src_core dst_core bytes arrive offline_plan_us").split(" "));
-  const names = {"static-heft":"HEFT", "static-peft":"PEFT", "round-robin":"Round Robin",
+  const names = {"static-heft":"HEFT", "static-peft":"PEFT", "static-cpop":"CPOP", "round-robin":"Round Robin",
     "dynamic-eft":"Dynamic EFT", "dynamic-eft-wait":"Dynamic EFT · Wait", weighted:"Weighted"};
   const fmt = x => x == null ? "—" : x.toLocaleString("en-US", {maximumFractionDigits:3});
   const us = x => x == null ? "—" : fmt(x) + " μs";
   const label = r => (names[r.policy] || r.policy) + (r.variant ? " · " + r.variant : "");
   const shortId = id => id.replace(/^[a-f0-9]{32}-(case\d+-\d+)$/, "$1");
-  let dataset, current, taskId, request = 0, limit = 80;
+  let dataset, current, comparison, inspected, taskId, request = 0, limit = 80;
   function el(tag, text, cls) {
     const node = document.createElement(tag);
     if (text != null) node.textContent = text;
@@ -143,6 +143,7 @@
   }
   function select(id) {
     current = dataset.get(id);
+    inspected = current;
     const r = current.run;
     list();
     $("context").textContent = r.dag_id + "  /  " + shortId(r.run_id);
@@ -173,28 +174,69 @@
       ["合計",us(total)]]);
     table("core-table",["核心","運算","等待","閒置"],current.cores.map(c =>
       [c.kind+" · "+c.core,fmt(c.busy),fmt(c.wait),fmt(c.idle)]),"沒有核心");
-    $("plan-control").hidden = !planned;
-    $("plan-key").hidden = !planned || !$("plans").checked;
     const options = document.createDocumentFragment();
     for (const t of current.tasks) { const o = el("option","Task " + t.task); o.value=t.task; options.append(o); }
     $("task").replaceChildren(options);
     taskId = current.tasks[0]?.task;
+    const candidates = [...dataset.values()].filter(rec => canCompare(current, rec));
+    const compare = $("compare");
+    const empty = el("option", candidates.length ? "單欄" : "沒有同條件 run");
+    empty.value = "";
+    const previous = comparison?.run;
+    compare.replaceChildren(empty, ...candidates.map(rec => {
+      const o = el("option",label(rec.run) + " · " + shortId(rec.run.run_id));
+      o.value = rec.run.run_id;
+      return o;
+    }));
+    compare.disabled = !candidates.length;
+    const matching = candidates.find(rec => rec.run.policy === previous?.policy &&
+        rec.run.variant === previous.variant);
+    compare.value = matching?.run.run_id ?? "";
+    displayComparison();
+  }
+  function canCompare(left, right) {
+    if (left === right || right.run.rc !== 0) return false;
+    const keys = ["dag_id","seed","sigma","n_p","n_e","v","e"];
+    return keys.every(key => left.run[key] === right.run[key]) &&
+      (left.settings?.case_id || "") === (right.settings?.case_id || "");
+  }
+  function displayComparison() {
+    comparison = dataset.get($("compare").value);
+    if (inspected !== current) inspected = comparison || current;
     chart();
     inspect();
   }
   function chart() {
-    const box = $("gantt");
-    box.replaceChildren();
     const showPlan = $("plans").checked;
+    const series = comparison ? [current, comparison] : [current];
+    const paired = !!comparison;
+    $("charts").classList.toggle("paired",paired);
+    $("core-heading").textContent = paired ? "核心使用時間 · " + label(current.run) : "核心使用時間";
+    $("comparison").hidden = $("gantt-title").hidden = $("comparison-delta").hidden = !paired;
+    $("plan-control").hidden = !series.some(rec => rec.tasks.some(t => t.planned_start != null));
     $("plan-key").hidden = $("plan-control").hidden || !showPlan;
-    let end = current.run.makespan;
-    const lanes = new Map(current.cores.map(c => [c.core, []]));
-    for (const t of current.tasks) {
-      end = Math.max(end,t.finish,showPlan ? (t.planned_finish ?? 0) : 0);
-      lanes.get(t.core).push(t);
+    let end = 0;
+    for (const rec of series) {
+      end = Math.max(end,rec.run.makespan);
+      for (const t of rec.tasks) end = Math.max(end,t.finish,showPlan ? (t.planned_finish ?? 0) : 0);
     }
+    drawChart(current,$("gantt"),end,showPlan);
+    if (comparison) {
+      const delta = comparison.run.makespan-current.run.makespan;
+      $("gantt-title").textContent = label(current.run) + " · " + us(current.run.makespan);
+      $("comparison-title").textContent = label(comparison.run) + " · " + us(comparison.run.makespan);
+      $("comparison-delta").textContent = "Makespan（右 − 左） " + (delta > 0 ? "+" : "") + us(delta);
+      drawChart(comparison,$("gantt-compare"),end,showPlan);
+    } else {
+      $("gantt-compare").replaceChildren();
+    }
+  }
+  function drawChart(rec, box, end, showPlan) {
+    box.replaceChildren();
+    const lanes = new Map(rec.cores.map(c => [c.core, []]));
+    for (const t of rec.tasks) lanes.get(t.core).push(t);
     const percent = x => (end ? 100*x/end : 0) + "%";
-    for (const c of current.cores) {
+    for (const c of rec.cores) {
       const row = el("div",null,"chartrow");
       const track = el("div",null,"track");
       row.append(el("div",c.kind + " · " + c.core,"lane-name"),track);
@@ -209,7 +251,7 @@
         const waiting = el("span",null,"wait");
         waiting.style.width = (t.finish > t.dispatch ? 100*(t.start-t.dispatch)/(t.finish-t.dispatch) : 0) + "%";
         bar.append(waiting,el("span",t.task,"work"));
-        bar.onclick = () => { taskId = t.task; inspect(); };
+        bar.onclick = () => { inspected = rec; taskId = t.task; inspect(); };
         track.append(bar);
         if (showPlan && t.planned_start != null) {
           const plan = el("span",null,"ghost planned");
@@ -227,18 +269,18 @@
     box.append(axis);
   }
   function inspect() {
-    const t = current.tasks.find(t => t.task === taskId);
+    const t = inspected.tasks.find(t => t.task === taskId);
     if (!t) return;
     $("task").value = String(taskId);
-    const prev = $("gantt").querySelector(".bar.selected");
-    if (prev) prev.classList.remove("selected");
-    $("gantt").querySelector('[data-task="'+taskId+'"]')?.classList.add("selected");
+    $("task-heading").textContent = comparison ? "任務明細 · " + label(inspected.run) : "任務明細";
+    document.querySelectorAll("#charts .bar.selected").forEach(bar => bar.classList.remove("selected"));
+    document.querySelectorAll('#charts [data-task="'+taskId+'"]').forEach(bar => bar.classList.add("selected"));
     keyValues("task-info",[["核心",String(t.core)],["前驅完成 / 資料到齊",us(t.ready)+" / "+us(t.data_ready)],
       ["派工 / 開始 / 完成",[t.dispatch,t.start,t.finish].map(us).join(" / ")],
       ["計畫起訖",t.planned_start == null ? "—" : us(t.planned_start)+" – "+us(t.planned_finish)],
       ["截止 / 是否逾期",t.lft == null ? "—" : us(t.lft)+" / "+(t.miss ? "是" : "否")]]);
     table("edges",["來源任務","核心路徑","Bytes","到達 μs"],
-      current.transfers.filter(e=>e.dst===taskId).map(e=>[e.src,e.src_core+" → "+e.dst_core,fmt(e.bytes),fmt(e.arrive)]),
+      inspected.transfers.filter(e=>e.dst===taskId).map(e=>[e.src,e.src_core+" → "+e.dst_core,fmt(e.bytes),fmt(e.arrive)]),
       "入口任務，沒有前驅");
   }
   function notify(error) { $("notice").textContent = error.message; $("notice").hidden = false; }
@@ -261,6 +303,7 @@
   $("more").onclick = () => { limit+=80; list(); };
   $("task").onchange = e => { taskId=Number(e.target.value); inspect(); };
   $("plans").onchange = chart;
+  $("compare").onchange = displayComparison;
   const embedded = $("dataset");
   if (embedded) { try { apply(JSON.parse(embedded.textContent)); } catch (e) { notify(e); } }
   else if (/^https?:$/.test(location.protocol)) {

@@ -57,7 +57,11 @@ input[type=checkbox] { accent-color:var(--teal) }
 .compute { background:var(--teal) }
 .planned { border:1px dashed #687783; background:#f2f5f7 }
 .chart-scroll,.table-scroll { overflow:auto }
-#gantt { min-width:465px; padding-right:20px }
+.gantt { min-width:465px; padding-right:20px }
+#charts.paired { display:grid; grid-template-columns:repeat(2,minmax(315px,1fr)); gap:20px; min-width:650px }
+#charts.paired .gantt { min-width:0 }
+#charts h3 { margin:4px 0 6px }
+.comparison-delta { color:var(--teal); margin-bottom:8px; font-size:13px }
 .chartrow { display:grid; grid-template-columns:64px 1fr; align-items:center }
 .lane-name { font:600 13px ui-monospace,monospace }
 .track,.ticks { position:relative }

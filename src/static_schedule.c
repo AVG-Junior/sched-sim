@@ -2,8 +2,8 @@
 
 #include "heap.h"
 
+#include <float.h>
 #include <math.h>
-#include <stdbool.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -23,6 +23,7 @@ typedef struct {
     int remaining_succs;
     int core;
     int next_on_core;
+    int on_critical_path;
 } Task;
 
 typedef struct {
@@ -31,6 +32,7 @@ typedef struct {
     int *core_head;
     const double *rank;
     double *oct;
+    int critical_core;
     Heap ready;
 } StaticWork;
 
@@ -39,6 +41,8 @@ typedef struct {
     int core;
     int *link; /* The core head or previous task's next_on_core. */
 } Placement;
+
+typedef enum { STATIC_HEFT, STATIC_PEFT, STATIC_CPOP } StaticPolicy;
 
 static int higher_rank(const void *left, const void *right)
 {
@@ -109,6 +113,113 @@ static double average_comm(int n_cores, double bytes)
         }
     }
     return mean;
+}
+
+typedef struct {
+    double mean, up, down;
+    int next;
+} CpopCost;
+
+static int cpop_ranks(const Dag *dag, StaticWork *work, int n_cores, int *order, CpopCost *costs,
+                      double *rank)
+{
+    int count = 0;
+    for (int i = 0; i < dag->v; i++) {
+        work->tasks[i].remaining_succs = work->tasks[i].remaining_preds;
+        if (work->tasks[i].remaining_preds == 0) {
+            order[count++] = i;
+        }
+        for (int core = 0; core < n_cores; core++) {
+            double w = est_time(i, core);
+            if (!isfinite(w) || w < 0.0) {
+                return SCHED_ERR_VALUE;
+            }
+            costs[i].mean += w / (double)n_cores;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        int src = order[i];
+        for (int k = dag->succ_off[src]; k < dag->succ_off[src + 1]; k++) {
+            int dst = dag->succ[k];
+            if (--work->tasks[dst].remaining_succs == 0) {
+                order[count++] = dst;
+            }
+            double comm = average_comm(n_cores, edge_bytes(dag, k));
+            double down = costs[src].down + costs[src].mean + comm;
+            if (!isfinite(down)) {
+                return SCHED_ERR_VALUE;
+            }
+            costs[dst].down = fmax(costs[dst].down, down);
+        }
+    }
+    if (count != dag->v) {
+        return SCHED_ERR_DEADLOCK;
+    }
+    for (int i = count - 1; i >= 0; i--) {
+        int src = order[i];
+        int next = -1;
+        double tail = 0.0;
+        for (int k = dag->succ_off[src]; k < dag->succ_off[src + 1]; k++) {
+            int dst = dag->succ[k];
+            double candidate = average_comm(n_cores, edge_bytes(dag, k)) + costs[dst].up;
+            if (next < 0 || candidate > tail || (!(candidate < tail) && dst < next)) {
+                tail = candidate;
+                next = dst;
+            }
+        }
+        costs[src].next = next;
+        costs[src].up = costs[src].mean + tail;
+        rank[src] = costs[src].up + costs[src].down;
+        if (!isfinite(rank[src])) {
+            return SCHED_ERR_VALUE;
+        }
+    }
+    return SCHED_OK;
+}
+
+static int init_cpop(const Dag *dag, StaticWork *work, int n_cores, int *order, double *rank)
+{
+    CpopCost *costs = calloc((size_t)dag->v, sizeof *costs);
+    if (costs == NULL) {
+        return SCHED_ERR_NOMEM;
+    }
+    int rc = cpop_ranks(dag, work, n_cores, order, costs, rank);
+    if (rc == SCHED_OK) {
+        int root = order[0];
+        for (int i = 0; i < dag->v; i++) {
+            if (work->tasks[i].remaining_preds == 0 &&
+                (costs[i].up > costs[root].up || (!(costs[i].up < costs[root].up) && i < root))) {
+                root = i;
+            }
+        }
+        double critical_rank = costs[root].up;
+        for (int i = root; i >= 0; i = costs[i].next) {
+            work->tasks[i].on_critical_path = 1;
+            rank[i] = critical_rank;
+        }
+        for (int i = 0; i < dag->v; i++) {
+            /* Equal mathematical ranks may differ by a few ULPs. */
+            if (fabs(rank[i] - critical_rank) <= 8.0 * DBL_EPSILON * critical_rank) {
+                rank[i] = critical_rank;
+            }
+        }
+        double best = (double)INFINITY;
+        for (int core = 0; core < n_cores; core++) {
+            double sum = 0.0;
+            for (int i = root; i >= 0; i = costs[i].next) {
+                sum += est_time(i, core);
+            }
+            if (sum < best) {
+                best = sum;
+                work->critical_core = core;
+            }
+        }
+        if (!isfinite(best)) {
+            rc = SCHED_ERR_VALUE;
+        }
+    }
+    free(costs);
+    return rc;
 }
 
 static void add_successor_cost(double *oct, const double *tail, int n_cores, double comm)
@@ -231,7 +342,9 @@ static int place_task(const Dag *dag, StaticWork *work, StaticPlan *plan, int ta
     Placement best = {0};
     double best_cost = (double)INFINITY;
     size_t row = (size_t)task * (size_t)plan->table.n_cores;
-    for (int core = 0; core < plan->table.n_cores; core++) {
+    int first = work->tasks[task].on_critical_path ? work->critical_core : 0;
+    int limit = work->tasks[task].on_critical_path ? first + 1 : plan->table.n_cores;
+    for (int core = first; core < limit; core++) {
         double duration = est_time(task, core);
         double ready = data_ready(dag, work, plan, task, core);
         if (!isfinite(duration) || duration < 0.0 || !isfinite(ready)) {
@@ -293,14 +406,14 @@ static int build_plan(const Dag *dag, StaticWork *work, StaticPlan *plan)
     return SCHED_OK;
 }
 
-static int build_static(const Dag *dag, int n_cores, StaticPlan *out, bool peft)
+static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPolicy policy)
 {
     if (out == NULL) {
         return SCHED_ERR_ARG;
     }
     *out = (StaticPlan){0};
     if (dag == NULL || dag->v <= 0 || dag->e < 0 || n_cores <= 0 ||
-        (!peft && dag->rank_u == NULL) || dag->succ_off == NULL ||
+        (policy == STATIC_HEFT && dag->rank_u == NULL) || dag->succ_off == NULL ||
         (dag->e > 0 && dag->succ == NULL) || dag->succ_off[0] != 0 ||
         dag->succ_off[dag->v] != dag->e) {
         return SCHED_ERR_ARG;
@@ -314,8 +427,8 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, bool peft)
     work.core_head = calloc((size_t)n_cores, sizeof *work.core_head);
     int *core_off = calloc((size_t)n_cores + 1, sizeof *core_off);
     int *seq = calloc((size_t)dag->v, sizeof *seq);
-    double *rank_oct = peft ? calloc((size_t)dag->v, sizeof *rank_oct) : NULL;
-    work.rank = peft ? rank_oct : dag->rank_u;
+    double *rank = policy == STATIC_HEFT ? NULL : calloc((size_t)dag->v, sizeof *rank);
+    work.rank = policy == STATIC_HEFT ? dag->rank_u : rank;
     StaticPlan plan = {.table = {dag->v, n_cores, core_off, seq}};
     plan.planned_start = calloc((size_t)dag->v, sizeof *plan.planned_start);
     plan.planned_finish = calloc((size_t)dag->v, sizeof *plan.planned_finish);
@@ -327,9 +440,12 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, bool peft)
         heap_init(&work.ready, sizeof(ReadyTask), (size_t)dag->v, higher_rank) == HEAP_OK) {
         rc = init_graph(dag, &work);
     }
-    if (rc == SCHED_OK && peft) {
-        rc = init_peft(dag, &work, n_cores, seq,
-                       rank_oct); /* seq doubles as the reverse DAG queue. */
+    /* seq doubles as the topological queue until the schedule is built. */
+    if (rc == SCHED_OK && policy == STATIC_PEFT) {
+        rc = init_peft(dag, &work, n_cores, seq, rank);
+    }
+    if (rc == SCHED_OK && policy == STATIC_CPOP) {
+        rc = init_cpop(dag, &work, n_cores, seq, rank);
     }
     if (rc == SCHED_OK) {
         rc = build_plan(dag, &work, &plan);
@@ -348,7 +464,7 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, bool peft)
         sched_static_free(&plan);
     }
     heap_free(&work.ready);
-    free(rank_oct);
+    free(rank);
     free(work.oct);
     free(work.core_head);
     free(work.incoming);
@@ -365,12 +481,17 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, bool peft)
 
 int sched_heft_build(const Dag *dag, int n_cores, HeftSchedule *out)
 {
-    return build_static(dag, n_cores, out, false);
+    return build_static(dag, n_cores, out, STATIC_HEFT);
 }
 
 int sched_peft_build(const Dag *dag, int n_cores, StaticPlan *out)
 {
-    return build_static(dag, n_cores, out, true);
+    return build_static(dag, n_cores, out, STATIC_PEFT);
+}
+
+int sched_cpop_build(const Dag *dag, int n_cores, StaticPlan *out)
+{
+    return build_static(dag, n_cores, out, STATIC_CPOP);
 }
 
 void sched_heft_free(HeftSchedule *plan)

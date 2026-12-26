@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as tmp:
     runs = {r["run_id"]: r for r in read(data / "runs.csv")}
     settings = {r["run_id"]: r for r in read(data / "settings.csv")}
     pairs = read(data / "paired.csv")
-    assert len(runs) == len(pairs) == 28 and runs.keys() == settings.keys()
+    assert len(runs) == len(pairs) == 32 and runs.keys() == settings.keys()
     for pair in pairs:
         r = runs[pair["run_id"]]
         m = settings[r["run_id"]]
@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory() as tmp:
             offline = float(m["offline_plan_us"])
             assert math.isfinite(offline) and offline >= 0
             if float(r["sigma"]) == 0:
-                assert float(r["makespan"]) == {"static-heft": 80, "static-peft": 85}[r["policy"]]
+                assert float(r["makespan"]) == {"static-heft": 80, "static-peft": 85,
+                                               "static-cpop": 86}[r["policy"]]
         else:
             assert m["offline_plan_us"] == ""
         assert math.isclose(float(pair["total_sched_us"]), offline + float(r["sched_time_us"]))
