@@ -16,6 +16,7 @@
 #include "sched_cost.h"
 #include "sched_heft.h"
 #include "sched_options.h"
+#include "sched_peft.h"
 #include "sched_policies.h"
 #include "scheduler.h"
 
@@ -213,6 +214,37 @@ static void test_cpop_paper_example(void)
     }
     run_trace_free(&trace);
     sched_static_free(&plan);
+}
+
+static void test_peft_oct(void)
+{
+    Dag d = heft_make_dag(0);
+    d.pred = NULL;
+    d.pred_off = NULL; /* The public OCT builder only needs successor CSR. */
+    PeftOct oct;
+    int rc = sched_peft_oct_build(&d, NC, &oct);
+    CHECK(rc == SCHED_OK);
+    if (rc == SCHED_OK) {
+        CHECK(oct.v == NT && oct.n_cores == NC);
+        /* n9 can place n10 on the same core or pay the 13-us transfer. */
+        const double *n9 = &oct.cost[8 * NC];
+        CHECK(fabs(n9[0] - 20.0) < 1e-9);
+        CHECK(fabs(n9[1] - 7.0) < 1e-9);
+        CHECK(fabs(n9[2] - 16.0) < 1e-9);
+        CHECK(fabs(oct.rank[8] - 43.0 / 3.0) < 1e-9);
+        for (int core = 0; core < NC; core++) {
+            CHECK(fabs(oct.cost[9 * NC + core]) < 1e-9);
+        }
+    }
+    sched_peft_oct_free(&oct);
+    CHECK(oct.v == 0 && oct.n_cores == 0 && oct.cost == NULL && oct.rank == NULL);
+
+    int offsets[] = {0, 1};
+    int successors[] = {0};
+    Dag cycle = {.v = 1, .e = 1, .succ_off = offsets, .succ = successors};
+    CHECK(sched_peft_oct_build(&cycle, 1, &oct) == SCHED_ERR_DEADLOCK);
+    CHECK(oct.cost == NULL && oct.rank == NULL);
+    sched_peft_oct_free(&oct);
 }
 
 static void test_peft_reverse_ids(void)
@@ -520,6 +552,7 @@ int main(void)
     test_static_example(heft_make_dag(0), sched_peft_build, "peft_example.txt", 85.0);
     test_cpop_paper_example();
     test_peft_reverse_ids();
+    test_peft_oct();
     test_eft_matches_reference();
     test_eft_needs_rank_u();
     test_eft_wait_matches_reference();

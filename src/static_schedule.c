@@ -1,4 +1,5 @@
 #include "sched_heft.h"
+#include "sched_peft.h"
 
 #include "heap.h"
 
@@ -31,7 +32,7 @@ typedef struct {
     IncomingEdge *incoming;
     int *core_head;
     const double *rank;
-    double *oct;
+    const double *oct;
     int critical_core;
     Heap ready;
 } StaticWork;
@@ -75,7 +76,6 @@ static int init_graph(const Dag *dag, StaticWork *work)
             return SCHED_ERR_ARG;
         }
         work->tasks[task].first_pred = -1;
-        work->tasks[task].remaining_succs = dag->succ_off[task + 1] - dag->succ_off[task];
     }
     for (int src = 0; src < dag->v; src++) {
         for (int k = dag->succ_off[src]; k < dag->succ_off[src + 1]; k++) {
@@ -244,18 +244,45 @@ static void add_successor_cost(double *oct, const double *tail, int n_cores, dou
     }
 }
 
-static int build_oct(const Dag *dag, StaticWork *work, int n_cores, int *queue, double *tail,
-                     double *rank)
+static int dag_order(const Dag *dag, int *order, int *indegree)
 {
-    size_t stride = (size_t)n_cores;
+    for (int task = 0; task < dag->v; task++) {
+        if (dag->succ_off[task] > dag->succ_off[task + 1]) {
+            return SCHED_ERR_ARG;
+        }
+    }
+    for (int k = 0; k < dag->e; k++) {
+        int dst = dag->succ[k];
+        double bytes = edge_bytes(dag, k);
+        if (dst < 0 || dst >= dag->v || !isfinite(bytes) || bytes < 0.0) {
+            return SCHED_ERR_ARG;
+        }
+        indegree[dst]++;
+    }
     int count = 0;
     for (int task = 0; task < dag->v; task++) {
-        if (work->tasks[task].remaining_succs == 0) {
-            queue[count++] = task;
+        if (indegree[task] == 0) {
+            order[count++] = task;
         }
     }
     for (int i = 0; i < count; i++) {
-        int task = queue[i];
+        int task = order[i];
+        for (int k = dag->succ_off[task]; k < dag->succ_off[task + 1]; k++) {
+            int dst = dag->succ[k];
+            if (--indegree[dst] == 0) {
+                order[count++] = dst;
+            }
+        }
+    }
+    return count == dag->v ? SCHED_OK : SCHED_ERR_DEADLOCK;
+}
+
+static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail, double *cost,
+                    double *rank)
+{
+    size_t stride = (size_t)n_cores;
+    for (int i = dag->v - 1; i >= 0; i--) {
+        int task = order[i];
         size_t row = (size_t)task * stride;
         for (int k = dag->succ_off[task]; k < dag->succ_off[task + 1]; k++) {
             double comm = average_comm(n_cores, edge_bytes(dag, k));
@@ -263,42 +290,71 @@ static int build_oct(const Dag *dag, StaticWork *work, int n_cores, int *queue, 
                 return SCHED_ERR_VALUE;
             }
             const double *child = tail + (size_t)dag->succ[k] * stride;
-            add_successor_cost(work->oct + row, child, n_cores, comm);
+            add_successor_cost(cost + row, child, n_cores, comm);
         }
         for (size_t core = 0; core < stride; core++) {
             size_t cell = row + core;
             double duration = est_time(task, (int)core);
-            tail[cell] = duration + work->oct[cell];
+            tail[cell] = duration + cost[cell];
             if (!isfinite(tail[cell]) || duration < 0.0) {
                 return SCHED_ERR_VALUE;
             }
-            rank[task] += work->oct[cell] / (double)n_cores;
+            rank[task] += cost[cell] / (double)n_cores;
         }
-        for (int k = work->tasks[task].first_pred; k >= 0; k = work->incoming[k].next) {
-            int src = work->incoming[k].src;
-            work->tasks[src].remaining_succs--;
-            if (work->tasks[src].remaining_succs == 0) {
-                queue[count++] = src;
-            }
+        if (!isfinite(rank[task])) {
+            return SCHED_ERR_VALUE;
         }
     }
-    return count == dag->v ? SCHED_OK : SCHED_ERR_DEADLOCK;
+    return SCHED_OK;
 }
 
-static int init_peft(const Dag *dag, StaticWork *work, int n_cores, int *queue, double *rank)
+int sched_peft_oct_build(const Dag *dag, int n_cores, PeftOct *out)
 {
-    if ((size_t)dag->v > SIZE_MAX / (size_t)n_cores) {
+    if (out == NULL) {
+        return SCHED_ERR_ARG;
+    }
+    *out = (PeftOct){0};
+    if (dag == NULL || dag->v <= 0 || dag->e < 0 || n_cores <= 0 || dag->succ_off == NULL ||
+        (dag->e > 0 && dag->succ == NULL) || dag->succ_off[0] != 0 ||
+        dag->succ_off[dag->v] != dag->e) {
+        return SCHED_ERR_ARG;
+    }
+    size_t tasks = (size_t)dag->v;
+    if (tasks > SIZE_MAX / sizeof(double) / (size_t)n_cores) {
         return SCHED_ERR_NOMEM;
     }
-    size_t cells = (size_t)dag->v * (size_t)n_cores;
-    work->oct = calloc(cells, sizeof *work->oct);
+    size_t cells = tasks * (size_t)n_cores;
+    int *order = calloc(tasks, sizeof *order);
+    int *indegree = calloc(tasks, sizeof *indegree);
+    double *cost = calloc(cells, sizeof *cost);
+    double *rank = calloc(tasks, sizeof *rank);
     double *tail = calloc(cells, sizeof *tail);
     int rc = SCHED_ERR_NOMEM;
-    if (work->oct != NULL && tail != NULL) {
-        rc = build_oct(dag, work, n_cores, queue, tail, rank);
+    if (order != NULL && indegree != NULL && cost != NULL && rank != NULL && tail != NULL) {
+        rc = dag_order(dag, order, indegree);
+        if (rc == SCHED_OK) {
+            rc = fill_oct(dag, n_cores, order, tail, cost, rank);
+        }
     }
     free(tail);
+    free(indegree);
+    free(order);
+    if (rc == SCHED_OK) {
+        *out = (PeftOct){dag->v, n_cores, cost, rank};
+    } else {
+        free(rank);
+        free(cost);
+    }
     return rc;
+}
+
+void sched_peft_oct_free(PeftOct *oct)
+{
+    if (oct != NULL) {
+        free((void *)oct->rank);
+        free((void *)oct->cost);
+        *oct = (PeftOct){0};
+    }
 }
 
 static double data_ready(const Dag *dag, const StaticWork *work, const StaticPlan *plan, int task,
@@ -427,7 +483,8 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPoli
     work.core_head = calloc((size_t)n_cores, sizeof *work.core_head);
     int *core_off = calloc((size_t)n_cores + 1, sizeof *core_off);
     int *seq = calloc((size_t)dag->v, sizeof *seq);
-    double *rank = policy == STATIC_HEFT ? NULL : calloc((size_t)dag->v, sizeof *rank);
+    PeftOct oct = {0};
+    double *rank = policy == STATIC_CPOP ? calloc((size_t)dag->v, sizeof *rank) : NULL;
     work.rank = policy == STATIC_HEFT ? dag->rank_u : rank;
     StaticPlan plan = {.table = {dag->v, n_cores, core_off, seq}};
     plan.planned_start = calloc((size_t)dag->v, sizeof *plan.planned_start);
@@ -436,13 +493,14 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPoli
     int rc = SCHED_ERR_NOMEM;
     if (work.tasks != NULL && (dag->e == 0 || work.incoming != NULL) && work.core_head != NULL &&
         core_off != NULL && seq != NULL && plan.planned_start != NULL &&
-        plan.planned_finish != NULL && work.rank != NULL &&
+        plan.planned_finish != NULL && (policy != STATIC_CPOP || rank != NULL) &&
         heap_init(&work.ready, sizeof(ReadyTask), (size_t)dag->v, higher_rank) == HEAP_OK) {
         rc = init_graph(dag, &work);
     }
-    /* seq doubles as the topological queue until the schedule is built. */
     if (rc == SCHED_OK && policy == STATIC_PEFT) {
-        rc = init_peft(dag, &work, n_cores, seq, rank);
+        rc = sched_peft_oct_build(dag, n_cores, &oct);
+        work.oct = oct.cost;
+        work.rank = oct.rank;
     }
     if (rc == SCHED_OK && policy == STATIC_CPOP) {
         rc = init_cpop(dag, &work, n_cores, seq, rank);
@@ -465,7 +523,7 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPoli
     }
     heap_free(&work.ready);
     free(rank);
-    free(work.oct);
+    sched_peft_oct_free(&oct);
     free(work.core_head);
     free(work.incoming);
     free(work.tasks);

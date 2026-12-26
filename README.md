@@ -63,6 +63,13 @@ Table (OCT) as in [Arabnejad and Barbosa (2014)](https://doi.org/10.1109/TPDS.20
 It prioritizes ready tasks by mean OCT and selects the core minimizing earliest
 finish plus OCT. It uses the mean communication delay across distinct core
 pairs for the OCT and the selected core pair's delay for the actual placement.
+
+Call `sched_peft_oct_build()` (`include/sched_peft.h`) once after configuring
+the workload cost model and before a PEFT run. Static PEFT uses this same
+builder. The caller can pass the resulting `PeftOct` through `Policy.ctx` in
+a dynamic policy and read its task-major cost matrix and cached row means.
+Call `sched_peft_oct_free()` after the run and any other use of the table.
+
 The three algorithms use insertion into idle slots and return a `StaticPlan`.
 `sched_cpop_build()` computes upward and downward ranks, maps one critical path
 to the core with the lowest cumulative computation cost, and places other
