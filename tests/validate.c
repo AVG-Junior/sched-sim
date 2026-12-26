@@ -209,6 +209,25 @@ static void check_cores(Ctx *c)
     }
 }
 
+/* A table run waits for nothing else: each task goes as soon as it is ready, the task
+ * before it on its core is done and its not_before has come. */
+static void check_table(Ctx *c)
+{
+    const StaticSchedule *t = c->cfg->table;
+    const double *limit = c->opts != NULL ? c->opts->not_before : NULL;
+    for (int j = 0; j < c->nc; j++) {
+        double last = 0;
+        for (int k = t->core_off[j]; k < t->core_off[j + 1]; k++) {
+            const int i = t->seq[k];
+            const TaskTrace *x = &c->tr->tasks[i];
+            const double from = max2(max2(x->ready, last), limit != NULL ? limit[i] : 0);
+            expect(c, x->core == j, "table: core", i);
+            expect(c, same(x->dispatch, from), "table: dispatch as early as allowed", i);
+            last = x->finish;
+        }
+    }
+}
+
 /* While a task is ready but not dispatched, every core must be reserved. */
 static void check_no_wait(Ctx *c) /* needs c->order from check_cores() */
 {
@@ -335,6 +354,9 @@ int validate_run(const Config *cfg, const RunOptions *opts, const Result *r, con
         check_edges(&c);
         check_tasks(&c);
         check_cores(&c);
+        if (cfg->table != NULL) {
+            check_table(&c);
+        }
         if ((flags & VALIDATE_NO_WAIT) != 0) {
             check_no_wait(&c);
         }

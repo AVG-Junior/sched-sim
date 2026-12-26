@@ -1,7 +1,8 @@
 /*
  * policy_table.c — table-driven execution. Each core runs its tasks in the
  * table's order; a task starts as soon as its core is free and its data is
- * ready (eager). A task that is ready before its turn is deferred.
+ * ready (eager), or not before RunOptions.not_before, which the engine handles: such
+ * a task is not offered to the policy earlier. A task that is ready before its turn is deferred.
  * Selected automatically when Config.table is set.
  */
 #include "sched_policies.h"

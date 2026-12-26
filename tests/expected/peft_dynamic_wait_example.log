@@ -1,0 +1,20 @@
+t=0.000 DISPATCH task=0 core=1 start=0.000 finish=16.000
+t=16.000 FINISH task=0 core=1
+t=16.000 DISPATCH task=3 core=1 start=16.000 finish=24.000
+t=24.000 FINISH task=3 core=1
+t=24.000 DISPATCH task=1 core=1 start=24.000 finish=43.000
+t=24.000 DISPATCH task=4 core=2 start=27.000 finish=37.000
+t=24.000 DISPATCH task=2 core=0 start=28.000 finish=39.000
+t=37.000 FINISH task=4 core=2
+t=39.000 FINISH task=2 core=0
+t=39.000 DISPATCH task=5 core=0 start=39.000 finish=52.000
+t=43.000 FINISH task=1 core=1
+t=43.000 DISPATCH task=8 core=1 start=50.000 finish=62.000
+t=52.000 FINISH task=5 core=0
+t=52.000 DISPATCH task=6 core=0 start=52.000 finish=59.000
+t=59.000 FINISH task=6 core=0
+t=59.000 DISPATCH task=7 core=0 start=62.000 finish=67.000
+t=62.000 FINISH task=8 core=1
+t=67.000 FINISH task=7 core=0
+t=67.000 DISPATCH task=9 core=1 start=78.000 finish=85.000
+t=85.000 FINISH task=9 core=1

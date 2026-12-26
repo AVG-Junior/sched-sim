@@ -6,6 +6,7 @@
 #ifndef SCHED_POLICIES_H
 #define SCHED_POLICIES_H
 
+#include "sched_peft.h"
 #include "scheduler.h"
 
 #ifdef __cplusplus
@@ -25,6 +26,15 @@ extern const Policy sched_policy_eft;
  * best idle core's EFT, the task is deferred until a core frees up. Ties go to
  * the idle core with the smaller id. Requires Dag.rank_u. */
 extern const Policy sched_policy_eft_wait;
+
+/* Dynamic PEFT: priority oct->rank (descending), each task to the core with the
+ * smallest EFT + OCT (ties: smaller id). wait = 0: idle cores only, compare with
+ * sched_policy_eft. wait = 1: defers the task if a busy core is strictly better
+ * than every idle one, compare with sched_policy_eft_wait. Dag.rank_u is not used.
+ * *oct (sched_peft_oct_build) must stay alive and unchanged during the run and match
+ * the DAG and n_p + n_e, else SCHED_ERR_ARG. The table is made once from the base
+ * estimates: EMA changes the EFT part only. */
+Policy sched_policy_peft(const PeftOct *oct, int wait);
 
 /* Table-driven execution (see StaticSchedule). Used automatically when
  * Config.table is set; do not combine with a different policy. */

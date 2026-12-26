@@ -1,8 +1,8 @@
 /*
  * engine.c — discrete-event scheduling engine (module C).
  *
- * Loop: pop the earliest TASK_FINISH event, update state, then run the
- * decision loop (policy picks ready tasks and cores). All storage is
+ * Loop: pop the earliest event (almost always a TASK_FINISH), update state, then
+ * run the decision loop (policy picks ready tasks and cores). All storage is
  * allocated before the main loop; the loop itself never allocates.
  *
  * Built with _POSIX_C_SOURCE=200809L (CMakeLists.txt) for clock_gettime.
@@ -28,11 +28,13 @@
  *    separately (G5); busy_time counts computing only.
  *  - Table mode keeps each core's order and starts tasks as early as data
  *    allows (eager). It never force-dispatches: an order that contradicts the
- *    DAG ends in SCHED_ERR_DEADLOCK.
+ *    DAG ends in SCHED_ERR_DEADLOCK. RunOptions.not_before holds a ready task back
+ *    until its time, without reserving the core.
  */
 #include "cost.h"
 #include "heap.h"
 #include "noise.h"
+#include "policy_peft.h"
 #include "sched_options.h"
 #include "sched_policies.h"
 #include "scheduler.h"
@@ -69,7 +71,8 @@
 #endif
 
 enum { TS_WAITING, TS_READY, TS_RUNNING, TS_DONE };
-typedef enum { EV_TASK_FINISH = 0 } EventType;
+/* EV_RELEASE: a ready task reaches its RunOptions.not_before. */
+typedef enum { EV_TASK_FINISH = 0, EV_RELEASE = 1 } EventType;
 
 typedef struct {
     double time;
@@ -123,6 +126,7 @@ struct SimState {
     int *tbl_core, *tbl_pos;   /* table mode: per task, else NULL */
     double *noise;             /* per-task lognormal multiplier, from cfg->seed */
     const double *bias;        /* [n_types * n_cores] from RunOptions, or NULL */
+    const double *not_before;  /* [v] from RunOptions, or NULL */
     double ema_lambda;
     double *ema;       /* [n_types * n_cores] learned ratios; NULL = EMA off */
     CostScales scales; /* NaN unless the policy is sched_policy_weighted */
@@ -391,6 +395,9 @@ static int validate(const Config *cfg)
     if (cfg->policy->select_core == sched_policy_table.select_core) {
         return SCHED_ERR_ARG; /* forgotten table: would run one task at a time */
     }
+    if (sched_is_peft(cfg->policy)) {
+        return sched_peft_check(cfg->policy->ctx, d->v, cfg->n_p + cfg->n_e);
+    }
     return sched_is_weighted(cfg->policy) ? sched_cost_check(cfg->policy->ctx) : SCHED_OK;
 }
 
@@ -398,6 +405,14 @@ static int validate(const Config *cfg)
 static int validate_options(const Config *cfg, const RunOptions *o)
 {
     const Dag *d = cfg->dag;
+    if (o->not_before != NULL && cfg->table == NULL) {
+        return SCHED_ERR_ARG;
+    }
+    for (int i = 0; o->not_before != NULL && i < d->v; i++) {
+        if (!isfinite(o->not_before[i]) || o->not_before[i] < 0.0) {
+            return SCHED_ERR_ARG;
+        }
+    }
     if (!(o->ema_lambda >= 0.0) || o->ema_lambda > 1.0) {
         return SCHED_ERR_ARG;
     }
@@ -513,6 +528,7 @@ static int build_scales(SimState *s)
 static int init_options(SimState *s, const RunOptions *o)
 {
     s->bias = o->bias;
+    s->not_before = o->not_before;
     s->ema_lambda = o->ema_lambda;
     if (o->ema_lambda > 0.0) {
         size_t n = (size_t)o->n_types * (size_t)s->n_cores;
@@ -623,18 +639,30 @@ fail:
 
 /* ---------- main-loop pieces (no dynamic allocation) ---------- */
 
-static int make_ready(SimState *s, int task)
+/* Hands a ready task to the policy. */
+static int release_task(SimState *s, int task)
 {
-    TaskState *t = &s->ts[task];
-    t->state = TS_READY;
-    t->t_ready = s->now;
-    t->ready_seq = s->next_ready_seq++;
     double prio = s->pol->priority(s, task, s->pol->ctx);
     if (isnan(prio)) {
         return SCHED_ERR_VALUE;
     }
     ReadyItem it = {prio, task};
     return heap_push(&s->ready, &it) == HEAP_OK ? SCHED_OK : SCHED_ERR_NOMEM;
+}
+
+/* All predecessors are done. A task that must not start yet stays in the event heap
+ * until then. It has no FINISH event in there, so V entries are still enough. */
+static int make_ready(SimState *s, int task)
+{
+    TaskState *t = &s->ts[task];
+    t->state = TS_READY;
+    t->t_ready = s->now;
+    t->ready_seq = s->next_ready_seq++;
+    if (s->not_before != NULL && s->now < s->not_before[task]) {
+        Event ev = {s->not_before[task], EV_RELEASE, task, s->next_event_seq++};
+        return heap_push(&s->events, &ev) == HEAP_OK ? SCHED_OK : SCHED_ERR_NOMEM;
+    }
+    return release_task(s, task);
 }
 
 /* Systematic error of est_time (B3), per task type and core. */
@@ -664,6 +692,7 @@ static int dispatch(SimState *s, int task, int core)
     TaskState *t = &s->ts[task];
     SCHED_CHECK(t->state == TS_READY);
     SCHED_CHECK(!s->cores[core].busy);
+    SCHED_CHECK(s->not_before == NULL || !(s->now < s->not_before[task]));
 
     double dat = sim_data_ready(s, task, core);
     double est = est_time(task, core);
@@ -877,6 +906,16 @@ static int handle_finish(SimState *s, const Event *ev, FILE *log)
     return rc;
 }
 
+static int handle_event(SimState *s, const Event *ev, FILE *log)
+{
+    if (ev->type == EV_RELEASE) {
+        SCHED_CHECK(!(ev->time < s->now) && s->ts[ev->task].state == TS_READY);
+        s->now = ev->time;
+        return release_task(s, ev->task);
+    }
+    return handle_finish(s, ev, log);
+}
+
 /* G5 invariants: ready <= dispatch <= start <= finish, data_ready <= start, and
  * per core the waiting plus computing time fits in the makespan. Every task adds
  * a few rounding errors to that sum, so the tolerance grows with their number. */
@@ -1062,12 +1101,12 @@ int run_with(const Config *cfg, const RunOptions *opts, Result *out, FILE *event
             rc = SCHED_ERR_VALUE;
             break;
         }
-        rc = handle_finish(s, &ev, event_log);
+        rc = handle_event(s, &ev, event_log);
         /* G4: drain every event at this same timestamp before deciding. */
         Event next;
         while (rc == SCHED_OK && heap_peek(&s->events, &next) == HEAP_OK &&
                !(ev.time < next.time) && !(next.time < ev.time)) {
-            rc = heap_pop(&s->events, &ev) == HEAP_OK ? handle_finish(s, &ev, event_log)
+            rc = heap_pop(&s->events, &ev) == HEAP_OK ? handle_event(s, &ev, event_log)
                                                       : SCHED_ERR_VALUE;
         }
         if (rc == SCHED_OK) {
