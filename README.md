@@ -80,6 +80,9 @@ per-task times can also be passed as `CsvRunInfo.planned_start` and
 `planned_finish`. Release it with `sched_static_free()` after the run and any CSV
 output.
 
+[D1 handoff for C](docs/experiments.md#d1-靜態排程交接) documents the shared
+task-ID indexing, time units and ownership for all three planners.
+
 The regression builds and executes both plans on the fixture in
 `tests/heft_fixture.c`. At sigma = 0, the expected makespans on that DAG are 80
 for HEFT and 85 for PEFT. Every core and pair of times is checked against

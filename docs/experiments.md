@@ -36,6 +36,20 @@ python3 experiments/batch.py --build build --out build/file-report \
 
 `--dag` 可一次列多個不同檔名的圖。此 adapter 將每個執行成本欄對應到一個實體核心；`--p-cores` 標記前幾欄為 P，其餘為 E。跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
 
+## D1 靜態排程交接
+
+HEFT、PEFT、CPOP 建表成功後都回傳同一種 `StaticPlan`。C 可從同一份 plan 取得核心順序與預估時間。
+
+| 欄位 | 讀取方式 |
+| --- | --- |
+| `table` | `core_off[c]` 到 `core_off[c+1]`（不含）是 core c 在 `seq` 的範圍。每格 `seq[k]` 是任務 ID。 |
+| `planned_start` | 長度為 `table.v`，用 0-based 任務 ID 索引。例如 `plan.planned_start[plan.table.seq[k]]`。 |
+| `planned_finish` | 同樣依任務 ID 索引。兩個時間欄位都用有限、非負的 `double`，單位為 μs。 |
+
+呼叫端負責保留 plan。現有模擬將 `&plan.table` 傳給 `Config.table`，匯出時將兩個時間陣列傳給 `CsvRunInfo.planned_start`／`planned_finish`。模擬和匯出都結束後，才呼叫 `sched_static_free(&plan)`。C 可以唯讀借用陣列，無須複製，也不需經過 CSV。
+
+後續加入「不得早於計畫開始」模式時，建議 C 的介面直接接收同一份 plan 的 `planned_start` 唯讀指標。下界套用到**實際開始運算**，任務仍須等核心可用、前驅資料到齊。核心是否能在計畫開始前先保留，留待 C／D 決定。現行 `Config.table` 只傳核心順序，計畫時間目前用於記錄與顯示。
+
 ## 量測與報表
 
 - **settings.csv** 以 `run_id` 接到引擎四份 CSV。`case_id` 識別同次配對試驗，`offline_plan_us` 是 HEFT／PEFT／CPOP 呼叫建表函式的單調牆鐘時間，包含本次配置、演算法與暫存記憶體釋放。HEFT 讀取上游已算好的 rank_u；PEFT 的 OCT 計算在建表時間內。讀圖、預先計算 rank_u、輸出 CSV 和模擬執行都在建表計時區間之外。動態策略的此欄留空。

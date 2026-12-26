@@ -8,6 +8,13 @@
 extern "C" {
 #endif
 
+/* D1 handoff for HEFT, PEFT and CPOP: a successful build supplies table,
+ * planned_start and planned_finish from the same plan. The two time arrays
+ * contain finite, nonnegative double values in microseconds. Task t's times
+ * are at index t, even when it appears at a different position in table.seq.
+ * Treat the arrays as read-only and keep the plan alive through the run and
+ * trace export. The current Config.table carries the core order, and CSV
+ * export takes the time arrays separately. */
 typedef struct {
     StaticSchedule table;   /* Pass its address to Config.table with Config.policy = NULL. */
     double *planned_start;  /* [table.v], indexed by task id, in microseconds */
