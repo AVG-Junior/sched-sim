@@ -71,7 +71,7 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | n_tasks | 執行的任務數 |
 | busy | 運算時間 |
 | wait | 已保留、等資料的時間 |
-| idle | 沒有任務的時間，包含照表時等待 `not_before` |
+| idle | 沒有任務的時間，包含照表時等待 `not_before`；因此有無 `not_before` 的 run 之間，wait 與 idle 不可分開比較 |
 | energy_dynamic | 該核心的運算能耗 |
 | energy_idle | **目前留空**，等 B 的閒置功率 |
 
