@@ -227,13 +227,15 @@ static void test_peft_oct(void)
     if (rc == SCHED_OK) {
         CHECK(oct.v == NT && oct.n_cores == NC);
         /* n9 can place n10 on the same core or pay the 13-us transfer. */
-        const double *n9 = &oct.cost[8 * NC];
+        const size_t stride = (size_t)NC;
+        const double *n9 = &oct.cost[8 * stride];
         CHECK(fabs(n9[0] - 20.0) < 1e-9);
         CHECK(fabs(n9[1] - 7.0) < 1e-9);
         CHECK(fabs(n9[2] - 16.0) < 1e-9);
         CHECK(fabs(oct.rank[8] - 43.0 / 3.0) < 1e-9);
-        for (int core = 0; core < NC; core++) {
-            CHECK(fabs(oct.cost[9 * NC + core]) < 1e-9);
+        const double *n10 = &oct.cost[9 * stride];
+        for (size_t core = 0; core < stride; core++) {
+            CHECK(fabs(n10[core]) < 1e-9);
         }
     }
     sched_peft_oct_free(&oct);
