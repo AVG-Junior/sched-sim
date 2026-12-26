@@ -1,0 +1,200 @@
+"""Analyze engine CSVs and export an offline, interactive Gantt viewer."""
+import argparse
+import csv
+import json
+import math
+import statistics
+import tempfile
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from pathlib import Path
+
+
+GUI = Path(__file__).resolve().parents[1] / "gui"
+TABLES = ("runs", "tasks", "cores", "transfers")
+CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta")
+GROUP = (*CONDITIONS, "policy", "variant")
+
+
+@contextmanager
+def new_output(destination):
+    """Publish all files together, and preserve any previous batch."""
+    destination = destination.resolve()
+    if destination.exists():
+        raise ValueError(f"output already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sched-", dir=destination.parent) as tmp:
+        stage = Path(tmp) / "output"
+        stage.mkdir()
+        yield stage
+        stage.rename(destination)
+
+
+def rows(directory, name, required):
+    with (directory / (name + ".csv")).open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        header = reader.fieldnames or []
+        if len(header) != len(set(header)) or not set(required) <= set(header):
+            raise ValueError(f"{name}.csv: invalid header; required {', '.join(required)}")
+        for row in reader:
+            if None in row or None in row.values() or not row["run_id"]:
+                raise ValueError(f"{name}.csv:{reader.line_num}: malformed row")
+            yield row
+
+
+def number(row, field):
+    value = row.get(field, "")
+    if value == "":
+        return None
+    x = float(value)
+    if not math.isfinite(x) or x < 0:
+        raise ValueError(f"{row['run_id']}: invalid {field}")
+    return x
+
+
+def avg(items):
+    present = [x for x in items if x is not None]
+    return statistics.fmean(present) if present else None
+
+
+def write_csv(path, data, fields):
+    with path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fields)
+        writer.writeheader()
+        writer.writerows(data)
+
+
+def export_viewer(source, target):
+    template = (GUI / "index.html").read_text(encoding="utf-8")
+    names = [*TABLES, "settings"] if (source / "settings.csv").is_file() else TABLES
+    csv_text = {n: (source / (n + ".csv")).read_text(encoding="utf-8-sig") for n in names}
+    payload = json.dumps(csv_text, ensure_ascii=True).replace("<", "\\u003c")
+    css = (GUI / "viewer.css").read_text(encoding="utf-8")
+    js = (GUI / "viewer.js").read_text(encoding="utf-8")
+    template = template.replace('<link rel="stylesheet" href="viewer.css">', f"<style>{css}</style>")
+    template = template.replace('<script src="viewer.js"></script>',
+                                f'<script id="dataset" type="application/json">{payload}</script>\n<script>{js}</script>')
+    target.write_text(template, encoding="utf-8")
+
+
+def report(source, output):
+    required = ("run_id", "dag_id", "policy", "variant", "seed", "sigma", "n_p", "n_e", "rc",
+                "v", "e", "makespan", "energy_dynamic", "cross_core_edges", "transfer_volume",
+                "task_deadline_miss", "sched_time_us")
+    runs = {}
+    for row in rows(source, "runs", required):
+        rid = row["run_id"]
+        if rid in runs:
+            raise ValueError(f"duplicate run_id: {rid}")
+        runs[rid] = row
+    if not runs:
+        raise ValueError("runs.csv is empty")
+    settings = {}
+    if (source / "settings.csv").is_file():
+        for meta in rows(source, "settings", ("run_id",)):
+            rid = meta["run_id"]
+            if rid in settings or rid not in runs:
+                raise ValueError(f"settings.csv: duplicate or unknown {rid}")
+            settings[rid] = meta
+        if set(settings) != set(runs):
+            raise ValueError("settings.csv is missing run IDs")
+    deadlines = Counter()
+    planned_runs = set()
+    for name, columns, size_key in (("tasks", ("task", "lft", "planned_start"), "v"), ("cores", ("core",), None),
+                                    ("transfers", ("src", "dst"), "e")):
+        count = Counter()
+        for detail in rows(source, name, ("run_id", *columns)):
+            rid = detail["run_id"]
+            if rid not in runs or runs[rid]["rc"] != "0":
+                raise ValueError(f"{name}.csv: unexpected run_id {rid}")
+            count[rid] += 1
+            if name == "tasks" and detail["lft"] != "":
+                deadlines[rid] += 1
+            if name == "tasks" and detail["planned_start"] != "":
+                planned_runs.add(rid)
+        for rid, run in runs.items():
+            if run["rc"] != "0":
+                continue
+            expected = int(run[size_key]) if size_key else int(run["n_p"]) + int(run["n_e"])
+            if count[rid] != expected:
+                raise ValueError(f"{rid}: expected {expected} {name}, got {count[rid]}")
+
+    groups = defaultdict(list)
+    references = defaultdict(list)
+    for rid, run in runs.items():
+        meta = settings.get(rid, {})
+        run.update({k: meta.get(k, "") for k in ("beta", "gamma", "delta", "case_id")})
+        group = tuple(run[k] for k in GROUP)
+        # Older four-file datasets lack case_id. Only use an unambiguous baseline.
+        run["pair_key"] = (*group[:len(CONDITIONS)], run["seed"], run["case_id"])
+        groups[group].append(run)
+        if run["policy"] in ("dynamic-eft", "dynamic-eft-wait") and not run["variant"]:
+            references[run["pair_key"], run["policy"]].append(run)
+
+    paired = []
+    summary = []
+    for group, members in sorted(groups.items()):
+        ok = [r for r in members if r["rc"] == "0"]
+        metrics = defaultdict(list)
+        wins = ties = losses = miss = eligible = 0
+        for run in ok:
+            rid = run["run_id"]
+            meta = settings.get(rid, {})
+            span = number(run, "makespan")
+            if span is None:
+                raise ValueError(f"{rid}: missing makespan")
+            online = number(run, "sched_time_us")
+            static = run["policy"].startswith("static-") or rid in planned_runs or bool(meta.get("offline_plan_us"))
+            offline = number(meta, "offline_plan_us") if static else None
+            total = None if online is None or (static and offline is None) else online + (offline or 0)
+            for name, value in (("makespan", span), ("offline_plan_us", offline),
+                                ("online_sched_us", online), ("total_sched_us", total)):
+                metrics[name].append(value)
+            for field in ("energy_dynamic", "cross_core_edges", "transfer_volume"):
+                metrics[field].append(number(run, field))
+            if deadlines[rid]:
+                miss += int(run["task_deadline_miss"])
+                eligible += deadlines[rid]
+            baseline = "dynamic-eft-wait" if (run["policy"] == "dynamic-eft-wait" or
+                       (run["policy"] == "weighted" and run["variant"].startswith("wait"))) else "dynamic-eft"
+            matches = references[run["pair_key"], baseline]
+            reference = matches[0] if len(matches) == 1 and matches[0]["rc"] == "0" else None
+            delta = speedup = None
+            if reference:
+                base = number(reference, "makespan")
+                delta = span - base
+                speedup = base / span if span else None
+                wins += delta < 0
+                ties += delta == 0
+                losses += delta > 0
+                metrics["speedup"].append(speedup)
+            paired.append(dict(run_id=rid, baseline=baseline, baseline_run_id=reference["run_id"] if reference else "",
+                               delta_makespan_us=delta, speedup=speedup, offline_plan_us=offline,
+                               online_sched_us=online, total_sched_us=total))
+        result = dict(zip(GROUP, group))
+        result.update(attempts=len(members), successes=len(ok), failures=len(members)-len(ok),
+                      pairs=wins+ties+losses, wins=wins, ties=ties, losses=losses)
+        for field in ("makespan", "speedup", "energy_dynamic", "cross_core_edges", "transfer_volume",
+                      "offline_plan_us", "online_sched_us", "total_sched_us"):
+            result["mean_" + field] = avg(metrics[field])
+        result["total_sched_samples"] = sum(value is not None for value in metrics["total_sched_us"])
+        result["sd_makespan"] = statistics.stdev(metrics["makespan"]) if len(ok) > 1 else None
+        result["task_miss_rate"] = miss / eligible if eligible else None
+        summary.append(result)
+    write_csv(output / "summary.csv", summary, summary[0].keys())
+    write_csv(output / "paired.csv", paired, ("run_id", "baseline", "baseline_run_id", "delta_makespan_us",
+              "speedup", "offline_plan_us", "online_sched_us", "total_sched_us"))
+    export_viewer(source, output / "viewer.html")
+    return len(runs), sum(row["rc"] != "0" for row in runs.values())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        with new_output(args.out) as output:
+            report(args.source, output)
+    except (OSError, ValueError, csv.Error) as exc:
+        parser.exit(1, f"analysis failed: {exc}\n")

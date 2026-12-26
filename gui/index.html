@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schedule Atlas · 排程實驗檢視器</title>
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<header class="mast">
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Schedule Atlas</div>
+  <div class="head-actions"><span id="dataset-count"></span><button id="import" type="button">匯入 CSV</button></div>
+  <input type="file" id="files" accept=".csv,text/csv" multiple hidden>
+</header>
+<p id="notice" role="alert" hidden></p>
+<section id="empty" class="empty">
+  <h1>開啟排程實驗</h1>
+  <p>一起選取 runs.csv、tasks.csv、cores.csv 和 transfers.csv。若有 settings.csv，可一併載入離線耗時。</p>
+  <button id="choose">選擇實驗檔案</button><button id="example" hidden>讀取專案範例</button>
+</section>
+<div id="app" class="layout" hidden>
+  <aside class="sidebar">
+    <h2>實驗紀錄 <small id="count"></small></h2>
+    <input id="search" type="search" placeholder="搜尋策略、DAG 或 run ID" aria-label="搜尋實驗">
+    <div id="runs" class="runs" aria-label="實驗列表"></div>
+    <button id="more" hidden>顯示更多</button>
+  </aside>
+  <main>
+    <div class="context" id="context"></div>
+    <h1 id="title"></h1>
+    <p class="metadata" id="metadata"></p>
+    <div id="failed" class="panel" hidden></div>
+    <div id="success">
+      <div class="metrics" id="metrics"></div>
+      <section class="panel timeline">
+        <div class="panel-head"><h2>核心甘特圖</h2><label>對照策略 <select id="compare"></select></label><label id="plan-control"><input type="checkbox" id="plans" checked> 顯示靜態計畫</label></div>
+        <div class="legend"><span><i class="key wait"></i>等候資料</span><span><i class="key compute"></i>執行</span><span id="plan-key"><i class="key planned"></i>計畫</span></div>
+        <p id="comparison-delta" class="comparison-delta" aria-live="polite" hidden></p>
+        <div class="chart-scroll">
+          <div id="charts">
+            <section><h3 id="gantt-title" hidden></h3><div id="gantt" class="gantt" aria-label="目前策略的排程時間"></div></section>
+            <section id="comparison" hidden><h3 id="comparison-title"></h3><div id="gantt-compare" class="gantt" aria-label="對照策略的排程時間"></div></section>
+          </div>
+        </div>
+      </section>
+      <div class="details">
+        <section class="panel"><div class="panel-head"><h2 id="task-heading">任務明細</h2><select id="task" aria-label="選擇任務"></select></div>
+          <dl id="task-info"></dl><h3>輸入相依邊</h3><div id="edges" class="table-scroll"></div>
+        </section>
+        <section class="panel"><div class="panel-head"><h2 id="core-heading">核心使用時間</h2><small>μs</small></div><div id="core-table" class="table-scroll"></div>
+          <h3>排程耗時</h3><dl id="timing"></dl>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="viewer.js"></script>
+</body>
+</html>

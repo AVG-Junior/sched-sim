@@ -1,8 +1,8 @@
 /*
  * test_heft_example.c — HEFT paper example (10 tasks, 3 processors).
  *
- *  - Table mode with the HEFT schedule must reproduce makespan 80 and every
- *    task's core/start/finish from tests/expected/heft_example.txt.
+ *  - The static HEFT and PEFT plans and the engine's table runs must reproduce
+ *    makespans 80 and 85, respectively, and each task's core and times.
  *  - Dynamic EFT must reproduce tests/expected/eft_example.log exactly. Both
  *    expected files come from tests/expected/gen_heft_examples.py, which shares
  *    no code with the engine.
@@ -14,7 +14,9 @@
 #include "heft_fixture.h"
 #include "noise.h"
 #include "sched_cost.h"
+#include "sched_heft.h"
 #include "sched_options.h"
+#include "sched_peft.h"
 #include "sched_policies.h"
 #include "scheduler.h"
 
@@ -42,12 +44,6 @@ static int failures;
     } while (0)
 
 /* ---- helpers ---- */
-typedef struct {
-    double start, finish;
-    int core;
-    int seen;
-} Rec;
-
 /* Tiny parsers (strtol/strtod keep clang-tidy's cert-err34-c happy). */
 static const char *lit(const char *p, const char *text)
 {
@@ -77,18 +73,6 @@ static const char *integer(const char *p, int *out)
     }
     *out = (int)x;
     return end;
-}
-
-/* "t=<t> DISPATCH task=<i> core=<c> start=<s> finish=<f>" */
-static int parse_dispatch(const char *line, int *task, int *core, double *st, double *fin)
-{
-    double t;
-    const char *p = num(lit(line, "t="), &t);
-    p = integer(lit(p, " DISPATCH task="), task);
-    p = integer(lit(p, " core="), core);
-    p = num(lit(p, " start="), st);
-    p = num(lit(p, " finish="), fin);
-    return p != NULL;
 }
 
 /* "n<task> P<proc> <ast> <aft>" (1-based, as in heft_example.txt) */
@@ -146,42 +130,33 @@ static size_t read_file(const char *name, char *buf, size_t cap)
     return len;
 }
 
-/* Collects DISPATCH records (task -> core/start/finish) from an event log. */
-static void parse_dispatches(const char *log, Rec rec[NT])
-{
-    memset(rec, 0, NT * sizeof rec[0]);
-    const char *line = log;
-    while (*line != '\0') {
-        int task;
-        int core;
-        double st;
-        double fin;
-        if (parse_dispatch(line, &task, &core, &st, &fin) && task >= 0 && task < NT) {
-            rec[task] = (Rec){st, fin, core, 1};
-        }
-        const char *nl = strchr(line, '\n');
-        if (nl == NULL) {
-            break;
-        }
-        line = nl + 1;
-    }
-}
-
 /* ---- tests ---- */
-static void test_table_makespan_80(void)
+static void test_static_example(Dag d, int (*build)(const Dag *, int, StaticPlan *),
+                                const char *expected, double makespan)
 {
-    Dag d = heft_make_dag(0); /* table mode does not need rank_u */
-    StaticSchedule t = heft_make_table();
-    Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
-    Result r = {0, 0, 0, 0, 0};
-    char log[LOGCAP] = {0};
-    CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
-    CHECK(fabs(r.makespan - 80.0) < 1e-9);
+    StaticPlan plan;
+    int rc = build(&d, NC, &plan);
+    CHECK(rc == SCHED_OK);
+    if (rc != SCHED_OK) {
+        return;
+    }
+    CHECK(fabs(plan.makespan - makespan) < 1e-9);
 
-    Rec got[NT];
-    parse_dispatches(log, got);
+    d.rank_u = NULL; /* The engine replays the plan using just the table. */
+    Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
+    Result r = {0};
+    RunTrace trace;
+    rc = run_traced(&cfg, &r, NULL, &trace);
+    CHECK(rc == SCHED_OK);
+    if (rc != SCHED_OK) {
+        sched_static_free(&plan);
+        return;
+    }
+    CHECK(fabs(r.makespan - makespan) < 1e-9);
+
     char exp[LOGCAP] = {0};
-    (void)read_file("heft_example.txt", exp, sizeof exp);
+    CHECK(read_file(expected, exp, sizeof exp) > 0);
+    int seen[NT] = {0};
     int matched = 0;
     for (const char *line = exp; *line != '\0';) {
         int task;
@@ -190,12 +165,16 @@ static void test_table_makespan_80(void)
         double aft;
         if (parse_expected(line, &task, &proc, &ast, &aft)) {
             int i = task - 1;
-            matched++;
-            CHECK(i >= 0 && i < NT && got[i].seen);
+            CHECK(i >= 0 && i < NT);
             if (i >= 0 && i < NT) {
-                CHECK(got[i].core == proc - 1);
-                CHECK(fabs(got[i].start - ast) < 1e-9);
-                CHECK(fabs(got[i].finish - aft) < 1e-9);
+                CHECK(!seen[i]);
+                matched += !seen[i];
+                seen[i] = 1;
+                CHECK(fabs(plan.planned_start[i] - ast) < 1e-9);
+                CHECK(fabs(plan.planned_finish[i] - aft) < 1e-9);
+                CHECK(trace.tasks[i].core == proc - 1);
+                CHECK(fabs(trace.tasks[i].start - ast) < 1e-9);
+                CHECK(fabs(trace.tasks[i].finish - aft) < 1e-9);
             }
         }
         const char *nl = strchr(line, '\n');
@@ -206,6 +185,94 @@ static void test_table_makespan_80(void)
     }
     CHECK(matched == NT);
     CHECK(r.migrations > 0);
+    run_trace_free(&trace);
+    sched_static_free(&plan);
+}
+
+static void test_cpop_paper_example(void)
+{
+    Dag d = heft_make_dag(0);
+    StaticPlan plan;
+    int rc = sched_cpop_build(&d, NC, &plan);
+    CHECK(rc == SCHED_OK);
+    if (rc != SCHED_OK) {
+        return;
+    }
+    CHECK(fabs(plan.makespan - 86.0) < 1e-9);
+    const Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
+    Result result = {0};
+    RunTrace trace = {0};
+    rc = run_traced(&cfg, &result, NULL, &trace);
+    CHECK(rc == SCHED_OK);
+    if (rc == SCHED_OK) {
+        CHECK(fabs(result.makespan - 86.0) < 1e-9);
+        /* The paper's critical path is n1, n2, n9, n10 on P2 (core 1). */
+        const int critical[] = {0, 1, 8, 9};
+        for (size_t i = 0; i < sizeof critical / sizeof critical[0]; i++) {
+            CHECK(trace.tasks[critical[i]].core == 1);
+        }
+    }
+    run_trace_free(&trace);
+    sched_static_free(&plan);
+}
+
+static void test_peft_oct(void)
+{
+    Dag d = heft_make_dag(0);
+    d.pred = NULL;
+    d.pred_off = NULL; /* The public OCT builder only needs successor CSR. */
+    PeftOct oct;
+    int rc = sched_peft_oct_build(&d, NC, &oct);
+    CHECK(rc == SCHED_OK);
+    if (rc == SCHED_OK) {
+        CHECK(oct.v == NT && oct.n_cores == NC);
+        /* n9 can place n10 on the same core or pay the 13-us transfer. */
+        const size_t stride = (size_t)NC;
+        const double *n9 = &oct.cost[8 * stride];
+        CHECK(fabs(n9[0] - 20.0) < 1e-9);
+        CHECK(fabs(n9[1] - 7.0) < 1e-9);
+        CHECK(fabs(n9[2] - 16.0) < 1e-9);
+        CHECK(fabs(oct.rank[8] - 43.0 / 3.0) < 1e-9);
+        const double *n10 = &oct.cost[9 * stride];
+        for (size_t core = 0; core < stride; core++) {
+            CHECK(fabs(n10[core]) < 1e-9);
+        }
+    }
+    sched_peft_oct_free(&oct);
+    CHECK(oct.v == 0 && oct.n_cores == 0 && oct.cost == NULL && oct.rank == NULL);
+
+    int offsets[] = {0, 1};
+    int successors[] = {0};
+    Dag cycle = {.v = 1, .e = 1, .succ_off = offsets, .succ = successors};
+    CHECK(sched_peft_oct_build(&cycle, 1, &oct) == SCHED_ERR_DEADLOCK);
+    CHECK(oct.cost == NULL && oct.rank == NULL);
+    sched_peft_oct_free(&oct);
+}
+
+static void test_peft_reverse_ids(void)
+{
+    /* The OCT traversal follows dependencies, even when task ids run backwards. */
+    int succ_off[] = {0, 0, 1, 2};
+    int succ[] = {0, 1}; /* 2 -> 1 -> 0 */
+    int pred_off[] = {0, 1, 2, 2};
+    int pred[] = {1, 2};
+    Dag d = {
+        .v = 3, .e = 2, .succ_off = succ_off, .succ = succ, .pred_off = pred_off, .pred = pred};
+    StaticPlan plan;
+    int rc = sched_peft_build(&d, 1, &plan);
+    CHECK(rc == SCHED_OK);
+    if (rc != SCHED_OK) {
+        return;
+    }
+    CHECK(plan.table.seq[0] == 2 && plan.table.seq[1] == 1 && plan.table.seq[2] == 0);
+    CHECK(fabs(plan.planned_start[0] - 24.0) < 1e-9);
+    CHECK(fabs(plan.makespan - 38.0) < 1e-9);
+
+    const Config cfg = {&d, 1, 0, 1, 0.0, NULL, &plan.table};
+    Result r = {0};
+    CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+    CHECK(fabs(r.makespan - 38.0) < 1e-9);
+    sched_static_free(&plan);
 }
 
 static void test_eft_matches_reference(void)
@@ -483,7 +550,11 @@ static void test_weighted_matches_reference(void)
 
 int main(void)
 {
-    test_table_makespan_80();
+    test_static_example(heft_make_dag(1), sched_heft_build, "heft_example.txt", 80.0);
+    test_static_example(heft_make_dag(0), sched_peft_build, "peft_example.txt", 85.0);
+    test_cpop_paper_example();
+    test_peft_reverse_ids();
+    test_peft_oct();
     test_eft_matches_reference();
     test_eft_needs_rank_u();
     test_eft_wait_matches_reference();

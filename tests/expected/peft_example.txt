@@ -1,0 +1,13 @@
+# Insertion-based PEFT on the HEFT paper DAG, sigma = 0.
+# Columns: task(1-based)  processor(1-based)  AST  AFT
+n1  P2  0  16
+n2  P2  24  43
+n3  P1  28  39
+n4  P2  16  24
+n5  P3  27  37
+n6  P1  39  52
+n7  P1  52  59
+n8  P1  62  67
+n9  P2  50  62
+n10  P2  78  85
+makespan 85

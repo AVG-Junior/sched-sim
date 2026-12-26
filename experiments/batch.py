@@ -1,0 +1,71 @@
+"""Run paired scheduling experiments sequentially with a fresh planner for each trial."""
+import argparse
+import hashlib
+import itertools
+import json
+import math
+import re
+import subprocess
+import uuid
+from pathlib import Path
+
+from analyze import new_output, report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=Path, default=Path("build"))
+    parser.add_argument("--out", type=Path, required=True, help="new directory for this batch")
+    parser.add_argument("--dag", type=Path, nargs="+", help="module A .dag files (default: paper fixture)")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
+    parser.add_argument("--sigmas", type=float, nargs="+", default=[0.0, 0.3, 0.8])
+    parser.add_argument("--p-cores", type=int, nargs="+", default=[1], help="leading P columns; remaining columns are E")
+    parser.add_argument("--weights", action="append", nargs=3, type=float, metavar=("BETA", "GAMMA", "DELTA"))
+    args = parser.parse_args()
+    weights = [tuple(w) for w in args.weights] if args.weights else [(1.0, 1.0, 1.0)]
+    if any(s < 0 or s >= 2**64 for s in args.seeds) or any(n < 0 for n in args.p_cores):
+        parser.error("seeds must be uint64 and core counts must be nonnegative")
+    if any(not math.isfinite(x) or x < 0 for x in [*args.sigmas, *itertools.chain.from_iterable(weights)]):
+        parser.error("sigma and weights must be finite and nonnegative")
+    for values in (args.seeds, args.sigmas, args.p_cores, weights):
+        if len(set(values)) != len(values):
+            parser.error("duplicate values on a sweep axis")
+    name = "sched_file_worker" if args.dag else "sched_paper_worker"
+    worker = (args.build / "experiments" / name).resolve()
+    if not worker.is_file():
+        parser.error(f"build {name} first (expected {worker})")
+    graphs = {}
+    inputs = {}
+    for file in args.dag or [None]:
+        if file is None:
+            graphs["heft10"] = None
+            inputs["heft10"] = {"source": "paper fixture"}
+        else:
+            file = file.resolve()
+            if not file.is_file():
+                parser.error(f"missing DAG: {file}")
+            label = re.sub(r"[^A-Za-z0-9_.-]", "_", file.stem)
+            if label in graphs:
+                parser.error(f"duplicate DAG label: {label}")
+            graphs[label] = file
+            inputs[label] = {"source": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
+    batch_id = uuid.uuid4().hex
+    manifest = {"batch_id": batch_id, "inputs": inputs, "worker": name, "seeds": args.seeds, "sigmas": args.sigmas,
+                "p_cores": args.p_cores, "weights": weights, "ema_lambda": 0, "bias": 1}
+    try:
+        with new_output(args.out) as output:
+            combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights)
+            for i, (label, seed, sigma, n_p, weight) in enumerate(combinations, 1):
+                command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p), *map(str, weight)]
+                if graphs[label]:
+                    command.append(str(graphs[label]))
+                subprocess.run(command, cwd=output, check=True)
+            (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            counts = report(output, output)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"batch failed: {exc}\n")
+    print(f"{counts[0]} runs, {counts[1]} failed. Results: {args.out.resolve()}")
+
+
+if __name__ == "__main__":
+    main()
