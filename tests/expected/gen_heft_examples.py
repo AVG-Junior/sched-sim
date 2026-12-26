@@ -9,6 +9,10 @@ Usage: gen_heft_examples.py [outdir]
     the engine's event-log format (0-based ids):
       eft_example.log       idle cores only
       eft_wait_example.log  may wait for a busy core whose EFT is strictly smaller (G6)
+  - the same two for dynamic PEFT (rank_oct priority, smallest EFT + OCT):
+      peft_dynamic_example.log, peft_dynamic_wait_example.log
+  - runs the HEFT table with biased times, where no task may start before its
+    planned start, and writes not_before_example.txt
   - simulates the weighted-cost policy (docs/cost_model.md), waiting allowed:
       weighted_example.log      beta, gamma, delta > 0
       weighted_ema_example.log  the same kind of run with bias and EMA
@@ -65,18 +69,24 @@ def insertion_plan(priority, oct_cost=None):
     return ast, aft, core
 
 
-def peft():
+def oct_table():
     # The fixture's task ids are topological, and all cross-core links cost E[i, j].
     oct_cost = [[0] * P for _ in range(V)]
     for i in reversed(range(V)):
         for p in range(P):
             oct_cost[i][p] = max((min(oct_cost[j][q] + W[j][q] + (E[i, j] if q != p else 0)
                                       for q in range(P)) for j in succ[i]), default=0)
+    return oct_cost
+
+
+def peft():
+    oct_cost = oct_table()
     return insertion_plan([sum(row) for row in oct_cost], oct_cost)
 
 
-def dynamic_eft(wait=False):
-    """Event-driven; one decision after all events of a timestamp (G4).
+def dynamic_eft(wait=False, prio=prio, extra=None):
+    """Event-driven; one decision after all events of a timestamp (G4). The core with
+    the smallest EFT, plus extra[task][core] if given (dynamic PEFT: the OCT).
     Returns (log, makespan, rec) with rec[i] = task i's columns for tasks.csv."""
     now, free_at = 0.0, [0.0] * P
     busy = [False] * P
@@ -96,7 +106,7 @@ def dynamic_eft(wait=False):
             best, best_busy = None, None
             for p in range(P):
                 dat = max([aft[q] + (E[(q, i)] if core[q] != p else 0) for q in pred[i]], default=0)
-                eft = max(now, free_at[p], dat) + W[i][p]
+                eft = max(now, free_at[p], dat) + W[i][p] + (extra[i][p] if extra else 0)
                 if busy[p]:
                     if best_busy is None or eft < best_busy:
                         best_busy = eft
@@ -131,9 +141,10 @@ def dynamic_eft(wait=False):
     return log, max(aft.values()), rec
 
 
-def run_table(order):
+def run_table(order, bias=None, not_before=None):
     """Runs per-core task lists as early as possible: a task is dispatched once it
-    is ready, its core is free and it is next on that core. None = deadlock."""
+    is ready, its core is free and it is next on that core, and not before
+    not_before[task]. None = deadlock."""
     rec, pos, free = {}, [0] * P, [0] * P
     while len(rec) < V:
         progress = False
@@ -145,9 +156,10 @@ def run_table(order):
                 continue
             ready = max([rec[q]["finish"] for q in pred[i]], default=0)
             dat = max([rec[q]["finish"] + (E[(q, i)] if rec[q]["core"] != p else 0) for q in pred[i]], default=0)
-            disp = max(ready, free[p])
+            disp = max(ready, free[p], not_before[i] if not_before else 0)
             start = max(disp, dat)
-            rec[i] = dict(core=p, ready=ready, dispatch=disp, data_ready=dat, start=start, finish=start + W[i][p])
+            rec[i] = dict(core=p, ready=ready, dispatch=disp, data_ready=dat, start=start,
+                          finish=start + W[i][p] * (bias[TYPE[i]][p] if bias else 1))
             free[p] = rec[i]["finish"]
             pos[p] += 1
             progress = True
@@ -319,6 +331,12 @@ if __name__ == "__main__":
         with open(os.path.join(out, name), "w") as f:
             f.write("\n".join(log) + "\n")
         print(f"{name}: makespan {ms}")
+    oct_cost = oct_table()
+    for name, wait in (("peft_dynamic_example.log", False), ("peft_dynamic_wait_example.log", True)):
+        log, ms, _ = dynamic_eft(wait, {i: sum(oct_cost[i]) for i in range(V)}, oct_cost)
+        with open(os.path.join(out, name), "w") as f:
+            f.write("\n".join(log) + "\n")
+        print(f"{name}: makespan {ms}")
     wlog, wms, _ = weighted(0.5, 2, 1)
     elog, ems, erec = weighted(1.5, 1.5, 2, 0.25, BIAS)
     assert elog != weighted(1.5, 1.5, 2, 0.0, BIAS)[0], "the example must depend on EMA"
@@ -329,6 +347,21 @@ if __name__ == "__main__":
     order = [sorted((i for i in range(V) if core[i] == p), key=lambda i: ast[i]) for p in range(P)]
     table = run_table(order)
     assert all((table[i]["start"], table[i]["finish"]) == (ast[i], aft[i]) for i in range(V))
+    # Real times differ from the plan: some tasks are held until their planned start,
+    # others are late anyway. Without the limit the result must be another one.
+    held = run_table(order, BIAS, ast)
+    eager = run_table(order, BIAS)
+    assert all(held[i]["start"] >= ast[i] for i in range(V))
+    assert any(held[i]["start"] == ast[i] > eager[i]["start"] for i in range(V))
+    assert any(held[i]["start"] > held[i]["dispatch"] for i in range(V))
+    with open(os.path.join(out, "not_before_example.txt"), "w") as f:
+        f.write("# HEFT table with BIAS, no start before the planned start (AST in heft_example.txt).\n"
+                "# Columns: task(0-based)  core  dispatch  start  finish\n")
+        for i in range(V):
+            r = held[i]
+            f.write(f"{i} {r['core']} {r['dispatch']:.3f} {r['start']:.3f} {r['finish']:.3f}\n")
+    print(f"not_before_example.txt: makespan {max(r['finish'] for r in held.values())}"
+          f" (eager {max(r['finish'] for r in eager.values())})")
     bad = run_table(order[:2] + [[2, 0, 4, 6]])  # n3 listed before its predecessor n1
     assert bad is None
     plan = [(ast[i], aft[i]) for i in range(V)]

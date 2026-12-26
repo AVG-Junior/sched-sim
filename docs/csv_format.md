@@ -47,7 +47,7 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | type | `Dag.task_type`，沒有則留空 |
 | core | 執行的核心 |
 | ready | 所有前驅完成的時間 |
-| dispatch | 被指派、核心開始保留的時間 |
+| dispatch | 被指派、核心開始保留的時間；照表且設定 `not_before` 時不早於該時間 |
 | data_ready | 資料到齊的時間；可能早於 dispatch |
 | start, finish | 實際運算起訖 |
 | planned_start, planned_finish | 靜態排程的規劃時間；呼叫端沒給則留空 |
@@ -71,7 +71,7 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | n_tasks | 執行的任務數 |
 | busy | 運算時間 |
 | wait | 已保留、等資料的時間 |
-| idle | 沒有任務的時間 |
+| idle | 沒有任務的時間，包含照表時等待 `not_before` |
 | energy_dynamic | 該核心的運算能耗 |
 | energy_idle | **目前留空**，等 B 的閒置功率 |
 

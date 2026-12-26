@@ -7,6 +7,7 @@
  */
 #include "heft_fixture.h"
 #include "sched_cost.h"
+#include "sched_heft.h"
 #include "sched_options.h"
 #include "sched_policies.h"
 #include "sched_trace.h"
@@ -64,14 +65,29 @@ int main(void)
     typed.deadline = heft_lft;
     const CostParams cp = {1.5, 1.5, 2, 1, NULL};
     const Policy weighted = sched_policy_weighted(&cp);
-    const RunOptions ema = {0.3, heft_bias, HEFT_NTYPES};
-    const Policy *pols[3] = {&sched_policy_rr, &sched_policy_eft, &sched_policy_eft_wait};
+    const RunOptions ema = {0.3, heft_bias, HEFT_NTYPES, NULL};
+    PeftOct oct;
+    StaticPlan plan;
+    if (sched_peft_oct_build(&d, HEFT_NC, &oct) != SCHED_OK) {
+        return 1;
+    }
+    if (sched_heft_build(&d, HEFT_NC, &plan) != SCHED_OK) {
+        sched_peft_oct_free(&oct);
+        return 1;
+    }
+    const Policy peft = sched_policy_peft(&oct, 0);
+    const Policy peft_wait = sched_policy_peft(&oct, 1);
+    RunOptions held = ema;
+    held.not_before = plan.planned_start;
+    enum { N_POLS = 5 };
+    const Policy *pols[N_POLS] = {&sched_policy_rr, &sched_policy_eft, &sched_policy_eft_wait,
+                                  &peft, &peft_wait};
     const uint64_t seeds[2] = {1, 7};
     const double sigmas[3] = {0.0, 0.3, 0.8};
     int bad = 0;
     for (int si = 0; si < 2; si++) {
         for (int gi = 0; gi < 3; gi++) {
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < N_POLS; k++) {
                 Config cfg = {&d, HEFT_NC, 0, seeds[si], sigmas[gi], pols[k], NULL};
                 bad |= dump(pols[k]->name, &cfg, NULL);
             }
@@ -79,10 +95,13 @@ int main(void)
             bad |= dump("static-table", &tc, NULL);
             tc.dag = &typed;
             bad |= dump("static-table-bias", &tc, &ema);
+            bad |= dump("static-table-held", &tc, &held);
             Config wc = {&typed, HEFT_NC, 0, seeds[si], sigmas[gi], &weighted, NULL};
             bad |= dump("weighted", &wc, NULL);
             bad |= dump("weighted-ema", &wc, &ema);
         }
     }
+    sched_static_free(&plan);
+    sched_peft_oct_free(&oct);
     return bad;
 }

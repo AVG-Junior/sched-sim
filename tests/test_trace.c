@@ -397,7 +397,7 @@ static void test_overflow(void)
     /* Small estimates, actual times 1 and 8 times 2e307: only the last finish overflows. */
     time_scale = 1;
     static const double bias = 2e307;
-    const RunOptions opts = {0, &bias, 1};
+    const RunOptions opts = {0, &bias, 1, NULL};
     power = 0;
     flat.v = 2;
     CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
@@ -405,7 +405,7 @@ static void test_overflow(void)
     /* Task 0 ends at 1e308; task 1 is short but estimated at 8e307. */
     static int types[2] = {0, 1};
     static const double by_type[2] = {10, 1e-300};
-    const RunOptions two = {0, by_type, 2};
+    const RunOptions two = {0, by_type, 2, NULL};
     time_scale = 1e307;
     flat.v = 2;
     flat.task_type = types;

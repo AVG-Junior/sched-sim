@@ -135,7 +135,7 @@ static void test_golden(void)
         CHECK(append(&c, &fail, &cfg, NULL, 0) == SCHED_ERR_DEADLOCK);
         const CostParams cp = {1.5, 1.5, 2, 1, NULL};
         Policy pol = sched_policy_weighted(&cp);
-        const RunOptions opts = {0.25, heft_bias, HEFT_NTYPES};
+        const RunOptions opts = {0.25, heft_bias, HEFT_NTYPES, NULL};
         CsvRunInfo we = {"heft-weighted-ema", "heft10", NULL, "wait-ema", NULL, NULL};
         cfg.table = NULL;
         cfg.policy = &pol;

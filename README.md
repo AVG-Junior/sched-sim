@@ -112,6 +112,15 @@ weighted cost; the formula is in `src/cost.c`, which module B owns. `run_with()`
 (`include/sched_options.h`) adds a bias of the estimates and the EMA correction,
 for any policy. Formula, comparison rules and open questions: `docs/cost_model.md`.
 
+## Dynamic PEFT and planned starts (`regression_heft80`, `properties`)
+
+`sched_policy_peft()` (`include/sched_policies.h`) schedules online with module D's
+OCT: idle cores only (makespan 95 on the example), or waiting for a strictly better
+busy core (85). `RunOptions.not_before` keeps a table run from starting a task before
+a given time, e.g. `StaticPlan.planned_start`, without reserving the core. References:
+`peft_dynamic_example.log`, `peft_dynamic_wait_example.log`, `not_before_example.txt`.
+Details: `docs/cost_model.md`.
+
 ## Determinism (`determinism`)
 
 `tests/det_dump.c` runs the HEFT example for every policy, two seeds and three

@@ -9,6 +9,8 @@
  *  - With sigma > 0, policies must not see a busy core's true finish time.
  *  - The weighted-cost policy, without and with bias + EMA, must reproduce
  *    weighted_example.log and weighted_ema_example.log (same script).
+ *  - Dynamic PEFT must reproduce peft_dynamic_example.log and its -wait variant, and
+ *    a table run held to its planned starts not_before_example.txt (same script).
  * Fixture and B test doubles: tests/heft_fixture.c.
  */
 #include "heft_fixture.h"
@@ -128,6 +130,11 @@ static size_t read_file(const char *name, char *buf, size_t cap)
     buf[len] = '\0';
     (void)fclose(f);
     return len;
+}
+
+static int near(double a, double b)
+{
+    return fabs(a - b) <= 1e-9;
 }
 
 /* ---- tests ---- */
@@ -292,6 +299,166 @@ static void test_eft_matches_reference(void)
     CHECK(fabs(r.makespan - 76.0) < 1e-9);
 }
 
+static void test_dynamic_peft_matches_reference(void)
+{
+    static const char *const file[2] = {"peft_dynamic_example.log",
+                                        "peft_dynamic_wait_example.log"};
+    static const char *const name[2] = {"dynamic-peft", "dynamic-peft-wait"};
+    static const double makespan[2] = {95, 85};
+    static char log[LOGCAP];
+    static char exp[LOGCAP];
+    Dag d = heft_make_dag(0); /* rank_u is not needed */
+    PeftOct oct;
+    CHECK(sched_peft_oct_build(&d, NC, &oct) == SCHED_OK);
+    for (int wait = 0; oct.cost != NULL && wait < 2; wait++) {
+        const Policy pol = sched_policy_peft(&oct, wait);
+        const Config cfg = {&d, NC, 0, 1, 0.0, &pol, NULL};
+        Result r = {0, 0, 0, 0, 0};
+        CHECK(strcmp(pol.name, name[wait]) == 0);
+        CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
+        CHECK(read_file(file[wait], exp, sizeof exp) > 0 && strcmp(log, exp) == 0);
+        CHECK(fabs(r.makespan - makespan[wait]) < 1e-9);
+    }
+    sched_peft_oct_free(&oct);
+}
+
+static int rc_with_oct(const Dag *d, const PeftOct *oct)
+{
+    const Policy pol = sched_policy_peft(oct, 0);
+    const Config cfg = {d, NC, 0, 1, 0.0, &pol, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    return run(&cfg, &r, NULL);
+}
+
+/* The table is indexed without further checks, so a wrong one must not get in. */
+static void test_bad_octs(void)
+{
+    static const double bad[3] = {(double)NAN, (double)INFINITY, -1};
+    Dag d = heft_make_dag(0);
+    double cost[NT * NC] = {0};
+    double rank[NT] = {0};
+    const PeftOct ok = {NT, NC, cost, rank};
+    const PeftOct wrong[4] = {{NT - 1, NC, cost, rank},
+                              {NT, NC - 1, cost, rank},
+                              {NT, NC, NULL, rank},
+                              {NT, NC, cost, NULL}};
+    CHECK(rc_with_oct(&d, &ok) == SCHED_OK);
+    CHECK(rc_with_oct(&d, NULL) == SCHED_ERR_ARG);
+    for (int k = 0; k < 4; k++) {
+        CHECK(rc_with_oct(&d, &wrong[k]) == SCHED_ERR_ARG);
+    }
+    for (int k = 0; k < 3; k++) {
+        cost[NT * NC - 1] = bad[k];
+        CHECK(rc_with_oct(&d, &ok) == SCHED_ERR_ARG);
+        cost[NT * NC - 1] = 0;
+        rank[NT - 1] = bad[k];
+        CHECK(rc_with_oct(&d, &ok) == SCHED_ERR_ARG);
+        rank[NT - 1] = 0;
+    }
+    /* A replaced select_core still reads the table through priority. */
+    Policy half = sched_policy_peft(&wrong[0], 1);
+    half.select_core = sched_policy_eft.select_core;
+    const Config cfg = {&d, NC, 0, 1, 0.0, &half, NULL};
+    Result r = {0, 0, 0, 0, 0};
+    CHECK(run(&cfg, &r, NULL) == SCHED_ERR_ARG);
+}
+
+/* n1 takes 14, 16 and 9: these entries make EFT + OCT equal to 16 on every core. */
+static void test_peft_tie_goes_to_smaller_core(void)
+{
+    Dag d = heft_make_dag(0);
+    const double cost[NT * NC] = {2, 0, 7};
+    const double rank[NT] = {0};
+    const PeftOct oct = {NT, NC, cost, rank};
+    for (int wait = 0; wait < 2; wait++) {
+        const Policy pol = sched_policy_peft(&oct, wait);
+        const Config cfg = {&d, NC, 0, 1, 0.0, &pol, NULL};
+        Result r = {0, 0, 0, 0, 0};
+        RunTrace tr;
+        CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+        CHECK(tr.v == NT && tr.tasks[0].core == 0);
+        run_trace_free(&tr);
+    }
+}
+
+/* Without noise or bias, every plan runs exactly as planned. */
+static void test_planned_starts_reproduce_plan(void)
+{
+    int (*const build[3])(const Dag *, int, StaticPlan *) = {sched_heft_build, sched_peft_build,
+                                                             sched_cpop_build};
+    Dag d = heft_make_dag(1);
+    for (int k = 0; k < 3; k++) {
+        StaticPlan plan;
+        CHECK(build[k](&d, NC, &plan) == SCHED_OK);
+        const Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
+        const RunOptions opts = {0, NULL, 0, plan.planned_start};
+        Result r = {0, 0, 0, 0, 0};
+        RunTrace tr;
+        CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
+        CHECK(tr.v == NT);
+        for (int i = 0; i < tr.v; i++) {
+            CHECK(near(tr.tasks[i].start, plan.planned_start[i]));
+            CHECK(near(tr.tasks[i].finish, plan.planned_finish[i]));
+        }
+        run_trace_free(&tr);
+        sched_static_free(&plan);
+    }
+}
+
+static void test_not_before_matches_reference(void)
+{
+    static char exp[LOGCAP];
+    static char got[LOGCAP];
+    Dag d = heft_make_dag(1);
+    d.task_type = heft_type;
+    StaticPlan plan;
+    CHECK(sched_heft_build(&d, NC, &plan) == SCHED_OK);
+    const Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
+    const RunOptions opts = {0, heft_bias, HEFT_NTYPES, plan.planned_start};
+    Result r = {0, 0, 0, 0, 0};
+    RunTrace tr;
+    CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
+    CHECK(tr.v == NT && near(r.makespan, 87.5));
+    size_t n = 0;
+    for (int i = 0; i < tr.v; i++) {
+        const TaskTrace *t = &tr.tasks[i];
+        const int len = snprintf(got + n, sizeof got - n, "%d %d %.3f %.3f %.3f\n", i, t->core,
+                                 t->dispatch, t->start, t->finish);
+        n += len > 0 ? (size_t)len : 0;
+    }
+    CHECK(read_file("not_before_example.txt", exp, sizeof exp) > 0);
+    const char *rows = exp;
+    while (*rows == '#') { /* two comment lines */
+        rows = strchr(rows, '\n');
+        CHECK(rows != NULL);
+        rows = rows != NULL ? rows + 1 : "";
+    }
+    CHECK(n > 0 && strcmp(got, rows) == 0);
+    run_trace_free(&tr);
+    sched_static_free(&plan);
+}
+
+static void test_bad_not_before(void)
+{
+    static const double bad[3] = {(double)NAN, (double)INFINITY, -1};
+    Dag d = heft_make_dag(1);
+    const StaticSchedule t = heft_make_table();
+    double limit[NT] = {0};
+    const RunOptions opts = {0, NULL, 0, limit};
+    Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
+    Result r = {0, 0, 0, 0, 0};
+    CHECK(run_with(&cfg, &opts, &r, NULL, NULL) == SCHED_OK && near(r.makespan, 80));
+    for (int k = 0; k < 3; k++) {
+        limit[NT - 1] = bad[k];
+        CHECK(run_with(&cfg, &opts, &r, NULL, NULL) == SCHED_ERR_ARG);
+    }
+    limit[NT - 1] = 200; /* long after everything else: an idle machine must wait, not give up */
+    CHECK(run_with(&cfg, &opts, &r, NULL, NULL) == SCHED_OK && near(r.makespan, 207));
+    cfg.table = NULL;
+    cfg.policy = &sched_policy_eft;
+    CHECK(run_with(&cfg, &opts, &r, NULL, NULL) == SCHED_ERR_ARG);
+}
+
 static void test_eft_needs_rank_u(void)
 {
     Dag d = heft_make_dag(0);
@@ -446,11 +613,6 @@ typedef struct {
     int n_busy_checks;
 } FreeAtProbe;
 
-static int near(double a, double b)
-{
-    return fabs(a - b) <= 1e-9;
-}
-
 static int free_at_select(const SimState *s, int task, void *ctx)
 {
     FreeAtProbe *p = ctx;
@@ -503,7 +665,7 @@ static void test_table_with_bias(void)
     Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
     double makespan[2] = {0, 0};
     for (int ema = 0; ema <= 1; ema++) {
-        const RunOptions opts = {ema ? 0.25 : 0, heft_bias, HEFT_NTYPES};
+        const RunOptions opts = {ema ? 0.25 : 0, heft_bias, HEFT_NTYPES, NULL};
         Result r = {0, 0, 0, 0, 0};
         RunTrace tr;
         CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
@@ -538,7 +700,7 @@ static void test_weighted_matches_reference(void)
     CHECK(near(r.makespan, 89));
 
     pol = sched_policy_weighted(&biased);
-    RunOptions opts = {0.25, heft_bias, HEFT_NTYPES};
+    RunOptions opts = {0.25, heft_bias, HEFT_NTYPES, NULL};
     CHECK(run_logged_with(&cfg, &opts, &r, log, sizeof log) == SCHED_OK);
     CHECK(read_file("weighted_ema_example.log", exp, sizeof exp) > 0 && strcmp(log, exp) == 0);
     CHECK(near(r.makespan, 102.25));
@@ -557,6 +719,12 @@ int main(void)
     test_peft_oct();
     test_eft_matches_reference();
     test_eft_needs_rank_u();
+    test_dynamic_peft_matches_reference();
+    test_bad_octs();
+    test_peft_tie_goes_to_smaller_core();
+    test_planned_starts_reproduce_plan();
+    test_not_before_matches_reference();
+    test_bad_not_before();
     test_eft_wait_matches_reference();
     test_noise_is_shared_across_policies();
     test_busy_core_shows_estimate_only();
