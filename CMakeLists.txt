@@ -39,6 +39,16 @@ if(SCHED_SANITIZE)
   target_link_options(sched_flags INTERFACE ${SCHED_SAN})
 endif()
 
+add_library(dag src/dag.c src/dag_algo.c src/dag_csr.c src/dag_io.c src/dag_gen.c)
+target_include_directories(dag PUBLIC include)
+target_link_libraries(dag PRIVATE sched_flags)
+if(UNIX)
+  target_link_libraries(dag PUBLIC m)
+endif()
+
+add_executable(dag_cli src/dag_cli.c)
+target_link_libraries(dag_cli PRIVATE dag sched_flags)
+
 set(SCHED_ENGINE_SOURCES
   src/engine.c src/heap.c src/noise.c src/trace.c src/csv_out.c src/cost.c
   src/policy_rr.c src/policy_eft.c src/policy_eft_wait.c src/policy_table.c

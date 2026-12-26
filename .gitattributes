@@ -1,0 +1,2 @@
+# Tests compare expected files byte for byte; keep LF on Windows too.
+* text=auto eol=lf
