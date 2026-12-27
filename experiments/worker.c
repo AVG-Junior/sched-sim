@@ -19,19 +19,28 @@ enum { RUNS, TASKS, CORES, TRANSFERS, SETTINGS, N_FILES };
 static const char *const filenames[N_FILES] = {"runs.csv", "tasks.csv", "cores.csv",
                                                "transfers.csv", "settings.csv"};
 
+typedef enum { PEFT_OFF, PEFT_IDLE, PEFT_WAIT, PEFT_RANK_ONLY, PEFT_CORE_ONLY } PeftMode;
+
 typedef struct {
     const char *name;
     const char *variant;
     const Policy *policy;
     int (*build)(const Dag *, int, StaticPlan *);
     int use_not_before;
-    int dynamic_peft; /* 0 = off, 1 = idle only, 2 = may wait */
+    PeftMode dynamic_peft;
 } Strategy;
 
 typedef struct {
     RunOptions options;
     double bias_amplitude;
 } ExperimentOptions;
+
+static double edf_priority(const SimState *state, int task, void *ctx)
+{
+    (void)ctx;
+    const Dag *dag = sim_dag(state);
+    return dag->deadline == NULL ? -(double)INFINITY : -dag->deadline[task];
+}
 
 static int make_bias(Config cfg, double amplitude, ExperimentOptions *experiment, double **storage)
 {
@@ -110,10 +119,16 @@ static int write_run(FILE **streams, const CsvFiles *files, Config cfg, const St
         cfg.table = &plan.table;
         offline = plan.offline_plan_us;
         options.not_before = strategy->use_not_before ? plan.planned_start : NULL;
-    } else if (strategy->dynamic_peft != 0) {
+    } else if (strategy->dynamic_peft != PEFT_OFF) {
         rc = timed_oct(cfg, &oct, &offline);
         if (rc == SCHED_OK) {
-            peft = sched_policy_peft(&oct, strategy->dynamic_peft == 2);
+            peft = sched_policy_peft(&oct, strategy->dynamic_peft == PEFT_WAIT);
+            /* Keep the other PEFT callback so the engine still validates OCT. */
+            if (strategy->dynamic_peft == PEFT_RANK_ONLY) {
+                peft.select_core = sched_policy_eft.select_core;
+            } else if (strategy->dynamic_peft == PEFT_CORE_ONLY) {
+                peft.priority = sched_policy_eft.priority;
+            }
             cfg.policy = &peft;
         }
     }
@@ -145,6 +160,10 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
     wait_weights.wait = 1;
     const Policy idle = sched_policy_weighted(&weights);
     const Policy wait = sched_policy_weighted(&wait_weights);
+    Policy fifo_eft = sched_policy_eft;
+    fifo_eft.priority = sched_policy_rr.priority;
+    Policy edf_eft = sched_policy_eft;
+    edf_eft.priority = edf_priority;
     const Strategy strategies[] = {
         {.name = "static-heft", .build = sched_heft_build},
         {.name = "static-peft", .build = sched_peft_build},
@@ -154,8 +173,8 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
         {.name = "dynamic-eft-wait", .policy = &sched_policy_eft_wait},
         {.name = "weighted", .variant = "idle", .policy = &idle},
         {.name = "weighted", .variant = "wait", .policy = &wait},
-        {.name = "dynamic-peft", .dynamic_peft = 1},
-        {.name = "dynamic-peft-wait", .dynamic_peft = 2},
+        {.name = "dynamic-peft", .dynamic_peft = PEFT_IDLE},
+        {.name = "dynamic-peft-wait", .dynamic_peft = PEFT_WAIT},
         {.name = "static-heft",
          .variant = "not-before",
          .build = sched_heft_build,
@@ -168,6 +187,11 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
          .variant = "not-before",
          .build = sched_cpop_build,
          .use_not_before = 1},
+        {.name = "fifo-eft", .policy = &fifo_eft},
+        {.name = "edf-eft", .policy = &edf_eft},
+        {.name = "static-pets", .build = sched_pets_build},
+        {.name = "dynamic-peft-rank-only", .dynamic_peft = PEFT_RANK_ONLY},
+        {.name = "dynamic-peft-core-only", .dynamic_peft = PEFT_CORE_ONLY},
     };
     FILE *streams[N_FILES] = {0};
     int rc = 0;

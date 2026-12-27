@@ -14,7 +14,9 @@
     "src dst src_core dst_core bytes arrive offline_plan_us").split(" "));
   const names = {"static-heft":"HEFT", "static-peft":"PEFT", "static-cpop":"CPOP", "round-robin":"Round Robin",
     "dynamic-eft":"Dynamic EFT", "dynamic-eft-wait":"Dynamic EFT · Wait",
-    "dynamic-peft":"Dynamic PEFT", "dynamic-peft-wait":"Dynamic PEFT · Wait", weighted:"Weighted"};
+    "dynamic-peft":"Dynamic PEFT", "dynamic-peft-wait":"Dynamic PEFT · Wait",
+    "dynamic-peft-rank-only":"Rank OCT + EFT", "dynamic-peft-core-only":"Rank U + EFT + OCT",
+    "fifo-eft":"FIFO + EFT", "edf-eft":"EDF + EFT", "static-pets":"PETS", weighted:"Weighted"};
   const fmt = x => x == null ? "—" : x.toLocaleString("en-US", {maximumFractionDigits:3});
   const us = x => x == null ? "—" : fmt(x) + " μs";
   const label = r => (names[r.policy] || r.policy) + (r.variant ? " · " + r.variant : "");

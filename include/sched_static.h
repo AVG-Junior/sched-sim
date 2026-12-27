@@ -36,6 +36,11 @@ int sched_peft_build(const Dag *dag, int n_cores, StaticPlan *out);
  * the core with the lowest cumulative execution cost. Same ownership as PEFT. */
 int sched_cpop_build(const Dag *dag, int n_cores, StaticPlan *out);
 
+/* PETS: order by DAG level, then descending ACC + DTC + predecessor rank.
+ * Within equal ranks, prefer lower ACC then smaller task id. Use insertion EFT
+ * for placement, with the usual smaller-core-id tie break. */
+int sched_pets_build(const Dag *dag, int n_cores, StaticPlan *out);
+
 /* Releases a built plan and zeroes it. NULL and an empty plan are safe. */
 void sched_static_free(StaticPlan *plan);
 

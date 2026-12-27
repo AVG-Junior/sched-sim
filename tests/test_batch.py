@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory() as tmp:
     settings = {r["run_id"]: r for r in read(data / "settings.csv")}
     pairs = read(data / "paired.csv")
     tasks = read(data / "tasks.csv")
-    assert len(runs) == len(pairs) == 52 and runs.keys() == settings.keys()
+    assert len(runs) == len(pairs) == 72 and runs.keys() == settings.keys()
+    assert {"fifo-eft", "edf-eft", "static-pets", "dynamic-peft-rank-only",
+            "dynamic-peft-core-only"} <= {r["policy"] for r in runs.values()}
     for pair in pairs:
         r = runs[pair["run_id"]]
         m = settings[r["run_id"]]
@@ -49,14 +51,16 @@ with tempfile.TemporaryDirectory() as tmp:
             wait = r["policy"] == "dynamic-peft-wait"
             assert ref["policy"] == ("dynamic-eft-wait" if wait else "dynamic-eft")
             if float(r["sigma"]) == 0:
-                assert float(r["makespan"]) == (85 if wait else 95)
+                assert float(r["makespan"]) == {"dynamic-peft": 95, "dynamic-peft-wait": 85,
+                                               "dynamic-peft-rank-only": 87,
+                                               "dynamic-peft-core-only": 101}[r["policy"]]
         if r["variant"] == "not-before":
             assert ref["policy"] == r["policy"] and ref["variant"] == ""
             assert pair["delta_non_compute_us"]
         if r["policy"].startswith("static-"):
             if float(r["sigma"]) == 0:
                 assert float(r["makespan"]) == {"static-heft": 80, "static-peft": 85,
-                                               "static-cpop": 86}[r["policy"]]
+                                               "static-cpop": 86, "static-pets": 76}[r["policy"]]
             planned = [t for t in tasks if t["run_id"] == r["run_id"]]
             assert sorted(int(t["task"]) for t in planned) == list(range(int(r["v"])))
             for task in planned:
@@ -66,6 +70,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert start == float(task["start"])
                     assert finish == float(task["finish"])
         assert math.isclose(float(pair["total_sched_us"]), offline + float(r["sched_time_us"]))
+        assert int(pair["task_deadline_miss"]) == int(r["task_deadline_miss"])
+        assert float(pair["task_miss_rate"]) == int(r["task_deadline_miss"]) / 9
     assert all(r["successes"] == r["pairs"] == "2" for r in read(data / "summary.csv"))
     assert 'id="dataset"' in (data / "viewer.html").read_text(encoding="utf-8")
     run("batch.py", "--build", BUILD, "--out", data, success=False)
@@ -76,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
     adaptive_runs = {r["run_id"]: r for r in read(adaptive / "runs.csv")}
     adaptive_meta = {m["run_id"]: m for m in read(adaptive / "settings.csv")}
     adaptive_pairs = {p["run_id"]: p for p in read(adaptive / "paired.csv")}
-    assert len(adaptive_runs) == len(adaptive_pairs) == 52
+    assert len(adaptive_runs) == len(adaptive_pairs) == 72
     for rid, trial in adaptive_runs.items():
         meta = adaptive_meta[rid]
         assert trial["rc"] == "0"
@@ -107,17 +113,23 @@ with tempfile.TemporaryDirectory() as tmp:
     if (BUILD / "experiments/sched_file_worker").is_file():
         graph = root / "two-types.dag"
         graph.write_text("DAG_FORMAT 1.0\nTASKS 6\nCORES 2\nSEED 0\nDESC two_types\n" +
-                         "".join(f"T {task} 0 1 -1 2 6\n" for task in range(6)), encoding="ascii")
+                         "".join(f"T {task} 0 1 {2 if task == 5 else 30} 2 6\n"
+                                 for task in range(6)), encoding="ascii")
         six = root / "six-cores"
         run("batch.py", "--build", BUILD, "--dag", graph, "--out", six,
             "--p-cores", 2, "--e-cores", 4, "--seeds", 1, "--sigmas", 0)
         file_runs = read(six / "runs.csv")
-        assert len(file_runs) == 13
+        assert len(file_runs) == 18
         assert all((r["n_p"], r["n_e"], r["rc"]) == ("2", "4", "0") for r in file_runs)
         rr = next(r for r in file_runs if r["policy"] == "round-robin")
+        six_tasks = read(six / "tasks.csv")
         durations = {int(t["core"]): float(t["finish"]) - float(t["start"])
-                     for t in read(six / "tasks.csv") if t["run_id"] == rr["run_id"]}
+                     for t in six_tasks if t["run_id"] == rr["run_id"]}
         assert durations == {0: 2, 1: 2, 2: 6, 3: 6, 4: 6, 5: 6}
+        for policy, finish, miss in (("fifo-eft", 6, 1), ("edf-eft", 2, 0)):
+            trial = next(r for r in file_runs if r["policy"] == policy)
+            task = next(t for t in six_tasks if t["run_id"] == trial["run_id"] and t["task"] == "5")
+            assert float(task["finish"]) == finish and int(task["miss"]) == miss
 
     legacy = root / "legacy"
     run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)

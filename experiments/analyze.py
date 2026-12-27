@@ -157,7 +157,7 @@ def report(source, output):
     for group, members in sorted(groups.items()):
         ok = [r for r in members if r["rc"] == "0"]
         metrics = defaultdict(list)
-        wins = ties = losses = miss = eligible = 0
+        wins = ties = losses = miss = eligible = dag_miss = dag_eligible = 0
         for run in ok:
             rid = run["run_id"]
             meta = settings.get(rid, {})
@@ -176,9 +176,14 @@ def report(source, output):
                 metrics[name].append(value)
             for field in ("energy_dynamic", "cross_core_edges", "transfer_volume"):
                 metrics[field].append(number(run, field))
-            if deadlines[rid]:
-                miss += int(run["task_deadline_miss"])
-                eligible += deadlines[rid]
+            task_eligible = deadlines[rid]
+            task_miss = int(run["task_deadline_miss"]) if task_eligible else 0
+            miss += task_miss
+            eligible += task_eligible
+            dag_missed = number(run, "dag_deadline_miss")
+            if dag_missed is not None:
+                dag_miss += int(dag_missed)
+                dag_eligible += 1
             baseline, baseline_variant = baseline_for(run)
             matches = references[run["pair_key"], baseline, baseline_variant]
             reference = matches[0] if len(matches) == 1 and matches[0]["rc"] == "0" else None
@@ -204,6 +209,10 @@ def report(source, output):
                                delta_makespan_us=delta, speedup=speedup, offline_plan_us=offline,
                                online_sched_us=online, total_sched_us=total, non_compute_us=non_compute_us,
                                delta_non_compute_us=delta_non_compute,
+                               task_deadlines=task_eligible,
+                               task_deadline_miss=task_miss if task_eligible else None,
+                               task_miss_rate=task_miss / task_eligible if task_eligible else None,
+                               dag_deadline_miss=dag_missed,
                                ema_control_run_id=ema_control["run_id"] if ema_control else "",
                                ema_delta_makespan_us=ema_delta))
         result = dict(zip(GROUP, group))
@@ -216,11 +225,16 @@ def report(source, output):
         result["total_sched_samples"] = sum(value is not None for value in metrics["total_sched_us"])
         result["sd_makespan"] = statistics.stdev(metrics["makespan"]) if len(ok) > 1 else None
         result["task_miss_rate"] = miss / eligible if eligible else None
+        result["task_deadlines"] = eligible
+        result["task_deadline_misses"] = miss
+        result["dag_miss_rate"] = dag_miss / dag_eligible if dag_eligible else None
+        result["dags_with_deadline"] = dag_eligible
         summary.append(result)
     write_csv(output / "summary.csv", summary, summary[0].keys())
     write_csv(output / "paired.csv", paired, ("run_id", "baseline", "baseline_variant", "baseline_run_id",
               "delta_makespan_us", "speedup", "offline_plan_us", "online_sched_us", "total_sched_us",
-              "non_compute_us", "delta_non_compute_us", "ema_control_run_id", "ema_delta_makespan_us"))
+              "non_compute_us", "delta_non_compute_us", "task_deadlines", "task_deadline_miss",
+              "task_miss_rate", "dag_deadline_miss", "ema_control_run_id", "ema_delta_makespan_us"))
     export_viewer(source, output / "viewer.html")
     return len(runs), sum(row["rc"] != "0" for row in runs.values())
 
