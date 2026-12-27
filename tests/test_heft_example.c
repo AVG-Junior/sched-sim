@@ -391,7 +391,7 @@ static void test_planned_starts_reproduce_plan(void)
         StaticPlan plan;
         CHECK(build[k](&d, NC, &plan) == SCHED_OK);
         const Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
-        const RunOptions opts = {0, NULL, 0, plan.planned_start};
+        const RunOptions opts = {0, NULL, 0, plan.planned_start, NULL};
         Result r = {0, 0, 0, 0, 0};
         RunTrace tr;
         CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
@@ -414,7 +414,7 @@ static void test_not_before_matches_reference(void)
     StaticPlan plan;
     CHECK(sched_heft_build(&d, NC, &plan) == SCHED_OK);
     const Config cfg = {&d, NC, 0, 1, 0.0, NULL, &plan.table};
-    const RunOptions opts = {0, heft_bias, HEFT_NTYPES, plan.planned_start};
+    const RunOptions opts = {0, heft_bias, HEFT_NTYPES, plan.planned_start, NULL};
     Result r = {0, 0, 0, 0, 0};
     RunTrace tr;
     CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
@@ -444,7 +444,7 @@ static void test_bad_not_before(void)
     Dag d = heft_make_dag(1);
     const StaticSchedule t = heft_make_table();
     double limit[NT] = {0};
-    const RunOptions opts = {0, NULL, 0, limit};
+    const RunOptions opts = {0, NULL, 0, limit, NULL};
     Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
     Result r = {0, 0, 0, 0, 0};
     CHECK(run_with(&cfg, &opts, &r, NULL, NULL) == SCHED_OK && near(r.makespan, 80));
@@ -665,7 +665,7 @@ static void test_table_with_bias(void)
     Config cfg = {&d, NC, 0, 1, 0.0, NULL, &t};
     double makespan[2] = {0, 0};
     for (int ema = 0; ema <= 1; ema++) {
-        const RunOptions opts = {ema ? 0.25 : 0, heft_bias, HEFT_NTYPES, NULL};
+        const RunOptions opts = {ema ? 0.25 : 0, heft_bias, HEFT_NTYPES, NULL, NULL};
         Result r = {0, 0, 0, 0, 0};
         RunTrace tr;
         CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
@@ -700,7 +700,7 @@ static void test_weighted_matches_reference(void)
     CHECK(near(r.makespan, 89));
 
     pol = sched_policy_weighted(&biased);
-    RunOptions opts = {0.25, heft_bias, HEFT_NTYPES, NULL};
+    RunOptions opts = {0.25, heft_bias, HEFT_NTYPES, NULL, NULL};
     CHECK(run_logged_with(&cfg, &opts, &r, log, sizeof log) == SCHED_OK);
     CHECK(read_file("weighted_ema_example.log", exp, sizeof exp) > 0 && strcmp(log, exp) == 0);
     CHECK(near(r.makespan, 102.25));

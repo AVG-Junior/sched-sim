@@ -111,7 +111,9 @@ static void test_diamond(void)
         {2, 2, 8, 14, 8, 6, 12, 0, 1, -1, 6, 1},
         {14, 14, 19, 20, 19, 1, 2, 19.5, 0, 1, 1, 1},
     };
-    static const CoreTrace want_core[2] = {{6, 5, 9, 12, 1, 3}, {6, 6, 8, 12, 0, 1}};
+    static const CoreTrace want_core[2] = {{6, 5, 9, 12, 1, 3, 7}, {6, 6, 8, 12, 0, 1, 3.5}};
+    static const double idle_power[2] = {0.5, 0.25}; /* both cores compute 6 of 20 */
+    const RunOptions opts = {0, NULL, 0, NULL, idle_power};
     static const TransferTrace want_edge[4] = {{4, 2, 2, 0, 1, 0, 0},
                                                {10, 2, 8, 0, 2, 0, 1},
                                                {6, 5, 5, 1, 3, 0, 0},
@@ -124,7 +126,7 @@ static void test_diamond(void)
     Result r;
     RunTrace tr;
     use_diamond = 1;
-    CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_OK);
+    CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_OK);
     CHECK(tr.v == 4 && tr.n_cores == 2 && tr.e == 4);
     if (tr.tasks == NULL) {
         return;
@@ -144,7 +146,9 @@ static void test_diamond(void)
         const CoreTrace *w = &want_core[j];
         CHECK(same(g->busy, w->busy) && same(g->wait, w->wait) && same(g->idle, w->idle));
         CHECK(same(g->energy, w->energy) && g->is_perf == w->is_perf && g->n_tasks == w->n_tasks);
+        CHECK(same(g->energy_idle, w->energy_idle));
     }
+    CHECK(same(tr.energy_idle, 10.5) && same(r.energy, 24)); /* idle energy is kept apart */
     for (int k = 0; k < 4; k++) {
         const TransferTrace *g = &tr.transfers[k];
         const TransferTrace *w = &want_edge[k];
@@ -397,7 +401,7 @@ static void test_overflow(void)
     /* Small estimates, actual times 1 and 8 times 2e307: only the last finish overflows. */
     time_scale = 1;
     static const double bias = 2e307;
-    const RunOptions opts = {0, &bias, 1, NULL};
+    const RunOptions opts = {0, &bias, 1, NULL, NULL};
     power = 0;
     flat.v = 2;
     CHECK(run_with(&cfg, &opts, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
@@ -405,7 +409,7 @@ static void test_overflow(void)
     /* Task 0 ends at 1e308; task 1 is short but estimated at 8e307. */
     static int types[2] = {0, 1};
     static const double by_type[2] = {10, 1e-300};
-    const RunOptions two = {0, by_type, 2, NULL};
+    const RunOptions two = {0, by_type, 2, NULL, NULL};
     time_scale = 1e307;
     flat.v = 2;
     flat.task_type = types;
@@ -416,6 +420,66 @@ static void test_overflow(void)
     CHECK(run_traced(&cfg, &r, NULL, &tr) == SCHED_ERR_VALUE && is_zero(&tr));
     power = 2;
     CHECK(run(&cfg, &r, NULL) == SCHED_OK);
+}
+
+/* Idle power is only reported: same run with and without it, NAN when it is unknown. */
+static void test_idle_power(void)
+{
+    static const double bad[3] = {-1, (double)NAN, (double)INFINITY};
+    double p[2] = {0, 3};
+    const RunOptions opts = {0, NULL, 0, NULL, p};
+    Dag d = diamond();
+    StaticSchedule t = {4, 2, d_core_off, d_seq};
+    Config cfg = {&d, 1, 1, 1, 0.5, NULL, &t};
+    Result a;
+    Result b;
+    RunTrace tr;
+    RunTrace tp;
+    use_diamond = 1;
+    CHECK(run_traced(&cfg, &a, NULL, &tr) == SCHED_OK);
+    CHECK(run_with(&cfg, &opts, &b, NULL, &tp) == SCHED_OK);
+    if (tr.cores != NULL && tp.cores != NULL) {
+        CHECK(same(a.makespan, b.makespan) && same(a.energy, b.energy));
+        for (int i = 0; i < 4; i++) {
+            CHECK(same(tr.tasks[i].start, tp.tasks[i].start));
+            CHECK(same(tr.tasks[i].finish, tp.tasks[i].finish));
+        }
+        CHECK(isnan(tr.cores[0].energy_idle) && isnan(tr.cores[1].energy_idle));
+        CHECK(isnan(tr.energy_idle));
+        CHECK(same(tp.cores[0].energy_idle, 0)); /* no power is a value, not "unknown" */
+        CHECK(near(tp.cores[1].energy_idle, 3 * (b.makespan - tp.cores[1].busy)));
+        CHECK(same(tp.energy_idle, tp.cores[1].energy_idle));
+    }
+    run_trace_free(&tr);
+    run_trace_free(&tp);
+
+    /* One core, no edges: it computes all the time. */
+    static int off0[5];
+    Dag flat = {4, 0, off0, d_succ, off0, d_pred, d_bytes, NULL, NULL, NULL};
+    Config one = {&flat, 1, 0, 1, 0.5, &sched_policy_rr, NULL};
+    p[0] = 1;
+    CHECK(run_with(&one, &opts, &b, NULL, &tp) == SCHED_OK && near(tp.energy_idle, 0));
+    run_trace_free(&tp);
+
+    for (int j = 0; j < 2; j++) {
+        for (int k = 0; k < 3; k++) {
+            p[0] = p[1] = 1;
+            p[j] = bad[k];
+            CHECK(run_with(&cfg, &opts, &b, NULL, &tr) == SCHED_ERR_ARG && is_zero(&tr));
+        }
+    }
+    /* Overflow on one core, then only in the sum; the result does not depend on the trace. */
+    cfg.sigma = 0; /* 14 idle on each core */
+    for (int k = 0; k < 2; k++) {
+        p[0] = k == 0 ? 0 : 1e307;
+        p[1] = k == 0 ? 1e308 : 1e307;
+        for (int with = 0; with < 2; with++) {
+            memset(&b, 0x25, sizeof b);
+            memset(&tr, 0, sizeof tr);
+            CHECK(run_with(&cfg, &opts, &b, NULL, with ? &tr : NULL) == SCHED_ERR_VALUE);
+            CHECK(is_zero(&tr) && same(b.makespan, 0) && same(b.energy, 0) && b.migrations == 0);
+        }
+    }
 }
 
 /* Checked even when both ends of the edge share a core and nothing is sent. */
@@ -577,6 +641,7 @@ int main(void)
 {
     test_bad_values();
     test_overflow();
+    test_idle_power();
     test_bad_bytes();
     test_log_failure();
     test_eft_ties();
