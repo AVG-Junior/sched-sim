@@ -123,7 +123,7 @@ static const int core_off[4] = {0, 2, 4, 5};
 static const int seq[5] = {0, 1, 2, 4, 3};
 static const StaticSchedule table = {5, 3, core_off, seq};
 static const double bias[6] = {1.2, 0.8, 1, 1, 1.5, 0.7};
-static const RunOptions with_ema = {0.3, bias, 2, NULL};
+static const RunOptions with_ema = {0.3, bias, 2, NULL, NULL};
 static const CostParams params = {1, 1, 1, 1, NULL};
 
 static const double oct_cost[15] = {4, 4, 4, 1, 1, 1, 2, 2, 2, 3, 3, 3, 0, 0, 0};
@@ -140,7 +140,7 @@ static int run_mode(int mode, const RunOptions *opts, Result *r, FILE *log, RunT
     const Policy *pols[N_MODES] = {
         NULL, &sched_policy_rr, &sched_policy_eft, &sched_policy_eft_wait, &weighted, &peft, NULL};
     Config cfg = {&dag, 1, 2, 7, 0.4, pols[mode], pols[mode] == NULL ? &table : NULL};
-    RunOptions held = {0, NULL, 0, not_before};
+    RunOptions held = {0, NULL, 0, not_before, NULL};
     if (mode == TABLE_HELD) {
         if (opts != NULL) {
             held = *opts;

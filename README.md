@@ -102,7 +102,8 @@ finish; policies never see the true, noisy one.
 `csv_write_run()` (`include/sched_csv.h`) appends it to `runs.csv`, `tasks.csv`,
 `cores.csv` and `transfers.csv`. Columns and units: `docs/csv_format.md`. Sample
 files for the analysis scripts and the GUI: `tests/expected/csv/`, including the
-HEFT and PEFT plans. The generator writes the references and the regression
+HEFT and PEFT plans. `energy_idle` is empty unless `RunOptions.idle_power` is given
+(`runs.csv` and `cores.csv` of such runs: `tests/expected/csv_idle_energy/`). The generator writes the references and the regression
 compares the actual export byte for byte.
 
 ## Weighted cost and EMA (`weighted`, `regression_heft80`)

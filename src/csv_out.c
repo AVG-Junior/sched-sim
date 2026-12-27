@@ -106,7 +106,7 @@ static void write_run_row(Row *r, const CsvRunInfo *info, const Config *cfg, int
     cell_int(r, rc);
     cell_time(r, ok ? res->makespan : none);
     cell_num(r, ok ? res->energy : none);
-    cell_num(r, none); /* energy_idle: waits for B's idle power (B5) */
+    cell_num(r, ok ? tr->energy_idle : none);
     cell_int_if(r, ok, ok ? res->migrations : 0);
     cell_num(r, ok ? tr->transfer_volume : none);
     cell_int_if(r, ok && tr->task_miss >= 0, ok ? tr->task_miss : 0);
@@ -153,7 +153,7 @@ static void write_core_rows(Row *r, const CsvRunInfo *info, const RunTrace *tr)
         cell_time(r, c->wait);
         cell_time(r, c->idle);
         cell_num(r, c->energy);
-        cell_num(r, (double)NAN); /* energy_idle: B5 */
+        cell_num(r, c->energy_idle);
         end_row(r);
     }
 }

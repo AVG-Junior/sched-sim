@@ -65,7 +65,7 @@ int main(void)
     typed.deadline = heft_lft;
     const CostParams cp = {1.5, 1.5, 2, 1, NULL};
     const Policy weighted = sched_policy_weighted(&cp);
-    const RunOptions ema = {0.3, heft_bias, HEFT_NTYPES, NULL};
+    const RunOptions ema = {0.3, heft_bias, HEFT_NTYPES, NULL, NULL};
     PeftOct oct;
     StaticPlan plan;
     if (sched_peft_oct_build(&d, HEFT_NC, &oct) != SCHED_OK) {

@@ -27,7 +27,7 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | rc | 0 = 成功；負數 = `scheduler.h` 的 `SCHED_ERR_*` |
 | makespan | 最後一個任務的完成時間 |
 | energy_dynamic | 運算能耗總和（單位依 B 的 `energy()`） |
-| energy_idle | 閒置能耗。**目前留空**，等 B 的閒置功率 |
+| energy_idle | 閒置能耗，各核心加總，單位同 energy_dynamic。沒給 `RunOptions.idle_power` 時留空 |
 | cross_core_edges | 兩端在不同核心的邊數（即 `Result.migrations`），包含 0 bytes 的邊 |
 | transfer_volume | 上述邊的資料量總和 |
 | task_deadline_miss | 超時的任務數；沒有任何 deadline 時留空。分母是 tasks 中 `lft` 非空的列數 |
@@ -73,9 +73,11 @@ C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`�
 | wait | 已保留、等資料的時間 |
 | idle | 沒有任務的時間，包含照表時等待 `not_before`；因此有無 `not_before` 的 run 之間，wait 與 idle 不可分開比較 |
 | energy_dynamic | 該核心的運算能耗 |
-| energy_idle | **目前留空**，等 B 的閒置功率 |
+| energy_idle | 閒置功率 ×（wait ＋ idle）；沒給 `idle_power` 時留空 |
 
 busy + wait + idle = makespan。閒置能耗的時間是 makespan − busy，也就是 **wait + idle**，不只 idle。
+
+總能耗 = energy_dynamic + energy_idle。energy_idle 留空時**不可當成 0**，也不能用能耗比較 policy。有值的範例在 `tests/expected/csv_idle_energy/`，只含 runs 與 cores 兩份，不能直接交給分析工具或 GUI。
 
 ## transfers.csv（每條 DAG 邊一列）
 
