@@ -1,0 +1,32 @@
+# 正式批次與圖表
+
+以下設定依團隊目前的提案準備，正式數據應在參數定案後產生。腳本需要已建置的 `dag_cli`、`sched_file_worker`，圖表另需 Python Matplotlib。正式批次請使用新的 Release build。
+
+```sh
+cmake -S . -B build-formal -DCMAKE_BUILD_TYPE=Release
+cmake --build build-formal -j
+
+# 兩個 CCR、各兩張圖，驗證流程
+python3 -B experiments/formal.py --build build-formal \
+  --out build-formal/smoke --graphs 2 --ccrs 1 10
+python3 -B experiments/plot_formal.py build-formal/smoke \
+  --out build-formal/smoke-plots
+```
+
+圖表使用 Matplotlib；在目前的 Python 環境安裝該套件後執行。PNG 和 PDF 各產生一份。圖形的誤差棒為跨 DAG 的一個標準誤；每個 CCR 少於兩張圖時無法估計標準誤。少量圖的結果供流程驗證。
+
+正式規模透過 `--graphs 300` 明確指定。預設使用五個 CCR、100 個任務、2P＋4E、E/P 時間比 2、σ = 0.3、L = 0、頻寬 = 1、Juno r2 相對功率 526／48／117／33。也可用 `--ccrs`、`--start-seed`、`--tasks`、`--ratio` 和 `--sigmas` 指定設定。這些值應與團隊定案一致。
+
+預設五個 CCR、單一 σ、300 張圖的計畫共 **405,000 個 run**，啟動時會先顯示預計數量。增加 σ 會等比例增加 run 數。每個 run 都保存任務與邊的 CSV，正式執行前需準備足夠儲存空間。
+
+每個 CCR 以相同 seed 編號生成對應圖，各圖的所有策略與參數共用該 seed。每個 CCR 分開存放圖、seed-map 和批次：
+
+- `main` 掃 bias 0／±0.2／±0.4 和 λ 0／0.2，k = 1.2、β = 1。
+- `deadline-1.1` 與 `deadline-1.5` 各掃三種 bias，λ = 0、β = 1。各 k 重新執行，讓依 deadline 排序的策略也使用正確期限。
+- CCR = 1 另跑 `ema-sensitivity`，含 λ = 0／0.1／0.3 及三種 bias，以及 `beta`，掃 β = 0／0.25／0.5／1／1.5／2，bias = ±0.2、λ = 0。
+
+所有批次使用 γ = δ = 0 並停用 viewer。批次中的 λ = 0 對照會自動保留，故不同目錄可能含相同控制組；**不要把這些目錄的原始 CSV 直接合併**。圖表程式會從各目錄選取對應條件，避免重複計數。
+
+`study.json` 記錄參數、Git commit、工作目錄是否乾淨、腳本與可執行檔雜湊、預計 run 數及完成狀態。`commands.jsonl` 記錄每個實際啟動的命令；各批次的 manifest 記錄圖檔雜湊。圖表目錄的 `figures.json` 記錄輸入研究摘要與繪圖腳本的雜湊。若模擬或報表失敗，已產生的目錄和原始資料保留供檢查，圖表程式只接受完成的批次。每次執行使用新的輸出目錄。
+
+圖表涵蓋策略 makespan、運算加閒置總能耗、任務與 DAG 逾期率、PEFT 四組消融、離線建表加引擎決策耗時、EMA 比值與 λ 敏感度、β 取捨，以及各 CCR 的 deadline。圖上的排程耗時沿用現有計時，未包含 `rank_u` 前處理及 ready queue 優先序計算。

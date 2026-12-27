@@ -1,5 +1,6 @@
 """End-to-end checks for native plan timing, paired trials and legacy CSV reports."""
 import csv
+import json
 import math
 import subprocess
 import sys
@@ -328,6 +329,25 @@ with tempfile.TemporaryDirectory() as tmp:
                 writer.writerows(rows)
         failure = run("analyze.py", duplicate_data, "--out", root / "duplicate-report", success=False)
         assert "duplicate trial" in failure.stderr
+
+        if (BUILD / "dag_cli").is_file() and model == "module-b":
+            study = root / "formal-smoke"
+            run("formal.py", "--build", BUILD, "--out", study, "--graphs", 2,
+                "--tasks", 6, "--ccrs", 1)
+            assert len(read(study / "graphs" / "ccr-1p0" / "seeds.csv")) == 2
+            for name in ("main", "deadline-1.1", "deadline-1.5", "ema-sensitivity", "beta"):
+                directory = study / "batches" / f"ccr-1p0-{name}"
+                trials = read(directory / "runs.csv")
+                assert trials and all(row["rc"] == "0" and row["v"] == "6" for row in trials)
+                assert all(row["ccr"] == "1" and row["model"] == "module-b"
+                           for row in read(directory / "settings.csv"))
+                assert not (directory / "viewer.html").exists()
+            assert (study / "study.json").is_file() and (study / "commands.jsonl").is_file()
+            manifest = json.loads((study / "study.json").read_text(encoding="utf-8"))
+            assert manifest["expected_runs"] == 972 and manifest["status"] == "complete"
+            assert len((study / "commands.jsonl").read_text(encoding="utf-8").splitlines()) == 7
+            run("formal.py", "--build", BUILD, "--out", study, "--graphs", 2,
+                "--tasks", 6, "--ccrs", 1, success=False)
 
         no_e = root / "missing-e"
         run("batch.py", "--build", BUILD, "--dag", graph, "--out", no_e,

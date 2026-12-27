@@ -7,6 +7,8 @@ Module D provides offline HEFT, PEFT and CPOP, paired batch experiments, and an
 offline CSV and Gantt viewer. Build with CMake, then run
 `python3 experiments/batch.py --build build --out build/report` and open
 `build/report/viewer.html`. [Batch commands, timing definitions and GUI guide](docs/experiments.md)
+The [formal sweep and plotting guide](docs/formal_experiments.md) describes the
+separate study batches and reproducible figures.
 
 ## Local build and test
 
