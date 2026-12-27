@@ -17,7 +17,8 @@ extern "C" {
 typedef struct {
     /* Smoothing factor in [0, 1]; 0 = no EMA. Works with every policy: with EMA
      * on, sim_eft() and a busy core's sim_core_free_at() use the corrected
-     * estimate sim_est() instead of est_time(). Actual times never depend on it. */
+     * estimate sim_est() instead of est_time(). Actual times never depend on it.
+     * One ratio per (task type, P or E): cores of one kind learn together. */
     double ema_lambda;
     /* Real duration = est_time * bias * noise. [n_types * n_cores], entry
      * type * n_cores + core, finite and > 0; NULL = 1.0 everywhere.

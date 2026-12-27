@@ -20,7 +20,7 @@
  *    comes from RunOptions (1.0 without one). B's actual_time(), cost() and
  *    ema_update() are not called.
  *  - EMA (RunOptions.ema_lambda): one ratio actual / est_time per (task type,
- *    core), starting at 1.0 every run, updated with computing time only. It
+ *    P or E), starting at 1.0 every run, updated with computing time only. It
  *    corrects what policies see (sim_est), never the actual time.
  *  - Policies see a busy core's estimated finish (start + sim_est), never the
  *    true one. A task running past its estimate counts as finishing "now".
@@ -129,7 +129,7 @@ struct SimState {
     const double *not_before;  /* [v] from RunOptions, or NULL */
     const double *idle_power;  /* [n_cores] from RunOptions, or NULL */
     double ema_lambda;
-    double *ema;       /* [n_types * n_cores] learned ratios; NULL = EMA off */
+    double *ema;       /* [n_types * 2] learned ratios, P then E; NULL = EMA off */
     CostScales scales; /* NaN unless the policy is sched_policy_weighted */
     Heap events, ready;
     /* accumulated outputs */
@@ -292,11 +292,19 @@ double sim_eft(const SimState *s, int task, int core)
     return start + sim_est(s, task, core);
 }
 
-/* Index into ema and bias; only used when one of them is set (types checked). */
+/* Index into bias; only used when it is set (types checked). */
 static size_t type_core(const SimState *s, int task, int core)
 {
     size_t type = s->dag->task_type != NULL ? (size_t)s->dag->task_type[task] : 0;
     return type * (size_t)s->n_cores + (size_t)core;
+}
+
+/* Index into ema, likewise. Cores of one kind share a ratio: they also share the
+ * systematic error, and each ratio learns from several times as many tasks. */
+static size_t type_kind(const SimState *s, int task, int core)
+{
+    size_t type = s->dag->task_type != NULL ? (size_t)s->dag->task_type[task] : 0;
+    return type * 2 + (core < s->cfg->n_p ? 0 : 1);
 }
 
 double sim_est(const SimState *s, int task, int core)
@@ -305,7 +313,7 @@ double sim_est(const SimState *s, int task, int core)
         return (double)INFINITY;
     }
     double est = est_time(task, core);
-    return s->ema != NULL ? est * s->ema[type_core(s, task, core)] : est;
+    return s->ema != NULL ? est * s->ema[type_kind(s, task, core)] : est;
 }
 
 double sim_cross_bytes(const SimState *s, int task, int core)
@@ -538,7 +546,7 @@ static int init_options(SimState *s, const RunOptions *o)
     s->idle_power = o->idle_power;
     s->ema_lambda = o->ema_lambda;
     if (o->ema_lambda > 0.0) {
-        size_t n = (size_t)o->n_types * (size_t)s->n_cores;
+        size_t n = (size_t)o->n_types * 2;
         s->ema = alloc_array(n, sizeof *s->ema);
         if (s->ema == NULL) {
             return SCHED_ERR_NOMEM;
@@ -874,7 +882,7 @@ static void learn(SimState *s, int task, int core)
 {
     const TaskState *t = &s->ts[task];
     if (s->ema != NULL && t->est > 0.0) {
-        double *r = &s->ema[type_core(s, task, core)];
+        double *r = &s->ema[type_kind(s, task, core)];
         *r += s->ema_lambda * (t->dur / t->est - *r);
     }
 }

@@ -288,6 +288,39 @@ static void test_ema_follows_closed_form(void)
     }
 }
 
+/* One task after another, each on its own core. What a P-core learns, every other
+ * P-core uses and no E-core does, and the other way round; types stay apart. */
+static void test_ema_is_shared_by_kind(void)
+{
+    enum { N = 6, NC = 4 };
+    static int soff[N + 1] = {0, 1, 2, 3, 4, 5, 5};
+    static int succ[N - 1] = {1, 2, 3, 4, 5};
+    static int poff[N + 1] = {0, 0, 1, 2, 3, 4, 5};
+    static int pred[N - 1] = {0, 1, 2, 3, 4};
+    static int type[N] = {0, 0, 0, 0, 1, 0};
+    static const int core_off[NC + 1] = {0, 1, 3, 4, 6};
+    static const int seq[N] = {0, 2, 4, 1, 3, 5}; /* cores 0, 2, 1, 3, 1, 3 for tasks 0..5 */
+    static const StaticSchedule table = {N, NC, core_off, seq};
+    static const double bias[2 * NC] = {3, 3, 2, 2, 5, 5, 5, 5};
+    /* ratio before each task, lambda = 0.5 */
+    static const double by_kind[N] = {1, 1, 2, 1.5, 1, 1.75};  /* 2P + 2E */
+    static const double one_kind[N] = {1, 2, 2, 2.5, 1, 2.25}; /* 4P or 4E */
+    const Dag d = {N, N - 1, soff, succ, poff, pred, NULL, type, NULL, NULL};
+    const RunOptions o = {.ema_lambda = 0.5, .bias = bias, .n_types = 2};
+    est_tab = NULL;
+    for (int n_p = 0; n_p <= NC; n_p += 2) {
+        const Config cfg = {&d, n_p, NC - n_p, 1, 0.0, NULL, &table};
+        const double *want = n_p == 2 ? by_kind : one_kind;
+        Result r;
+        RunTrace tr;
+        CHECK(run_with(&cfg, &o, &r, NULL, &tr) == SCHED_OK);
+        for (int i = 0; tr.tasks != NULL && i < N; i++) {
+            CHECK(near(tr.tasks[i].est_ema, tr.tasks[i].est * want[i]));
+        }
+        run_trace_free(&tr);
+    }
+}
+
 static void test_ema_without_error_changes_nothing(void)
 {
     Dag d = big_dag();
@@ -427,6 +460,7 @@ int main(void)
     test_each_term_changes_the_choice();
     test_zero_weights_are_eft();
     test_ema_follows_closed_form();
+    test_ema_is_shared_by_kind();
     test_ema_without_error_changes_nothing();
     test_ema_reduces_error();
     test_errors();

@@ -692,7 +692,7 @@ static void test_weighted_matches_reference(void)
     const CostParams plain = {0.5, 2, 1, 1, NULL};
     const CostParams biased = {1.5, 1.5, 2, 1, NULL};
     Policy pol = sched_policy_weighted(&plain);
-    Config cfg = {&d, NC, 0, 1, 0.0, &pol, NULL};
+    Config cfg = {&d, 1, NC - 1, 1, 0.0, &pol, NULL}; /* N_PERF: EMA depends on the kind */
     Result r = {0, 0, 0, 0, 0};
     heft_power[0] = 3;
     CHECK(run_logged(&cfg, &r, log, sizeof log) == SCHED_OK);
