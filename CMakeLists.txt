@@ -42,7 +42,7 @@ endif()
 set(SCHED_ENGINE_SOURCES
   src/engine.c src/heap.c src/noise.c src/trace.c src/csv_out.c src/cost.c
   src/policy_rr.c src/policy_eft.c src/policy_eft_wait.c src/policy_table.c
-  src/policy_weighted.c)
+  src/policy_weighted.c src/policy_peft.c)
 add_library(schedsim ${SCHED_ENGINE_SOURCES} src/static_schedule.c)
 list(TRANSFORM SCHED_ENGINE_SOURCES PREPEND ${PROJECT_SOURCE_DIR}/ OUTPUT_VARIABLE SCHED_ENGINE_SOURCES_ABS)
 target_include_directories(schedsim PUBLIC include)

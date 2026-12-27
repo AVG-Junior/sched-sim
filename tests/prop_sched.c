@@ -3,7 +3,8 @@
  * random DAGs from fixed seeds:
  *   valid        the schedule follows the rules (validate.c), makespan bounds included
  *   replay       the run repeated as a static table is not slower; the same if the
- *                policy never waits
+ *                policy never waits. With not_before = the original starts, the
+ *                original times come back exactly
  *   no foresight a task's real duration changes nothing before the task finishes
  *   same graph   redundant edges and new task numbers do not change the schedule
  *   decisions    round-robin and EFT ask the policy exactly once per task
@@ -248,13 +249,17 @@ enum {
     RR,
     EFT,
     WEIGHTED,
+    PEFT,
     EFT_WAIT,
+    PEFT_WAIT,
     WEIGHTED_WAIT,
     STUBBORN,
     DEFER,
     N_POLICIES,
     FIRST_WAITING = EFT_WAIT
 };
+
+static PeftOct cur_oct; /* of `cur`, for the two PEFT policies only */
 
 static const CostParams idle_only = {0.5, 0.7, 1, 0, NULL};
 static const CostParams may_wait = {0.5, 0.7, 1, 1, NULL};
@@ -283,6 +288,9 @@ static Policy policy(int p)
         return sched_policy_eft;
     case EFT_WAIT:
         return sched_policy_eft_wait;
+    case PEFT:
+    case PEFT_WAIT:
+        return sched_policy_peft(&cur_oct, p == PEFT_WAIT);
     case STUBBORN:
         odd.name = "stubborn";
         odd.select_core = stubborn_select;
@@ -309,7 +317,8 @@ static void set_options(Options *o, int id, int nc)
     for (int k = 0; k < (N_TYPES + 1) * nc; k++) {
         o->bias[k] = 0.5 * (1 + pick(&r, 4));
     }
-    o->opts = (RunOptions){id % 4 >= 2 ? 0.3 : 0.0, id % 4 % 2 == 1 ? o->bias : NULL, N_TYPES + 1};
+    o->opts =
+        (RunOptions){id % 4 >= 2 ? 0.3 : 0.0, id % 4 % 2 == 1 ? o->bias : NULL, N_TYPES + 1, NULL};
 }
 
 static int run_order[1 << 20];       /* tasks in the order they finished */
@@ -374,7 +383,11 @@ static int run_case(const Graph *g, int p, const Config *base, const RunOptions 
     for (int i = 0; i < MAX_SMALL; i++) {
         run_finish[i] = -1;
     }
+    if (p == PEFT || p == PEFT_WAIT) {
+        check(sched_peft_oct_build(&g->dag, g->nc, &cur_oct) == SCHED_OK, "OCT is built");
+    }
     const int rc = run_with(&cfg, opts, r, NULL, tr);
+    sched_peft_oct_free(&cur_oct);
     check(rc == SCHED_OK, "run succeeds");
     if (rc != SCHED_OK) {
         return 0;
@@ -385,6 +398,7 @@ static int run_case(const Graph *g, int p, const Config *base, const RunOptions 
 }
 
 /* ---- the other properties ---- */
+static int n_held; /* tasks that not_before delayed */
 static int n_strictly_faster, n_changed_later, n_redundant, n_renumbered; /* not vacuous? */
 
 static int same_times(const TaskTrace *a, const TaskTrace *b)
@@ -394,7 +408,9 @@ static int same_times(const TaskTrace *a, const TaskTrace *b)
 }
 
 /* Same cores, order and durations: starting every task as early as possible can
- * only help. The order on one core is the order in which its tasks finished. */
+ * only help. The order on one core is the order in which its tasks finished.
+ * If no task may start before its original start, the original times come back
+ * exactly, whatever the policy; an earlier limit gives something in between. */
 static void check_replay(const Graph *g, int p, const Config *base, const RunOptions *opts,
                          const RunTrace *tr)
 {
@@ -424,6 +440,30 @@ static void check_replay(const Graph *g, int p, const Config *base, const RunOpt
                   "replay of a non-waiting policy is equal");
             n_strictly_faster += b->finish < a->finish;
         }
+        double *limit = must(malloc((size_t)g->v * sizeof *limit));
+        RunOptions held = *opts;
+        RunTrace late;
+        held.not_before = limit;
+        for (int early = 0; early < 2; early++) {
+            for (int i = 0; i < g->v; i++) {
+                limit[i] = tr->tasks[i].start * (early ? 0.25 * (i % 5) : 1);
+            }
+            if (!run_case(g, p, &cfg, &held, &r, &late)) {
+                continue;
+            }
+            for (int i = 0; i < g->v; i++) {
+                const TaskTrace *a = &tr->tasks[i];
+                const TaskTrace *x = &late.tasks[i];
+                check(!(x->start < limit[i]), "no start before not_before");
+                check(early ? !(a->finish < x->finish) && !(x->finish < again.tasks[i].finish)
+                            : same(a->start, x->start) && same(a->finish, x->finish),
+                      early ? "between the eager and the original run"
+                            : "not_before = original start gives the original times");
+                n_held += again.tasks[i].start < x->start;
+            }
+            run_trace_free(&late);
+        }
+        free(limit);
         run_trace_free(&again);
     }
     free(seq);
@@ -527,8 +567,8 @@ static void check_redundant_edges(const Graph *g, int p, const Config *base, con
 }
 
 /* Task ids matter only for ties. Skipped if two ranks are equal, for round-robin
- * and `stubborn` (they use the ids), and without whole numbers for the weighted
- * policies, whose means would be added up in another order. */
+ * and `stubborn` (they use the ids), for PEFT (every exit task has rank 0), and without whole
+ * numbers for the weighted policies, whose means would be added up in another order. */
 static void check_new_numbers(const Graph *g, int p, const Config *base, const RunOptions *opts)
 {
     for (int i = 0; i < g->v; i++) {
@@ -538,7 +578,7 @@ static void check_new_numbers(const Graph *g, int p, const Config *base, const R
             }
         }
     }
-    if (p == RR || p == STUBBORN || g->v < 2 ||
+    if (p == PEFT || p == PEFT_WAIT || p == RR || p == STUBBORN || g->v < 2 ||
         ((p == WEIGHTED || p == WEIGHTED_WAIT) && !g->whole)) {
         return;
     }
@@ -597,12 +637,13 @@ static void small_graphs(void)
         free_graph(&g);
     }
     (void)snprintf(where, sizeof where, "all graphs");
+    check(n_held > 1000, "not_before delays tasks");
     check(n_strictly_faster > 100, "replay sometimes beats a waiting policy");
     check(n_changed_later > 100, "the longer task changes later decisions");
     check(n_redundant > 1000 && n_renumbered > 100, "enough graphs were transformed");
-    (void)printf("%d graphs: %d tasks faster in replay, %d moved after a longer task, "
-                 "%d redundant edges, %d renumbered runs\n",
-                 N_GRAPHS, n_strictly_faster, n_changed_later, n_redundant, n_renumbered);
+    (void)printf("%d graphs: %d tasks faster in replay, %d held by not_before, %d moved after a "
+                 "longer task, %d redundant edges, %d renumbered runs\n",
+                 N_GRAPHS, n_strictly_faster, n_held, n_changed_later, n_redundant, n_renumbered);
 }
 
 /* ---- large graphs ---- */
