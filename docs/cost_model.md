@@ -88,7 +88,7 @@ B 的實作在 `src/model.c`，連結 `sched_b`。執行前用 `sched_model_set(
 2. bias 不可用 `Config.seed` 的同一條亂數抽，否則會與雜訊相關。
 3. 對照要配對：加權（`wait` = 0）與 `dynamic-peft` 比 `dynamic-eft`；加權（`wait` = 1）與 `dynamic-peft-wait` 比 `dynamic-eft-wait`。
 4. 一定要有 λ = 0 的對照。
-5. B 提供閒置功率之前，**不可用能耗比較 policy 的優劣**：沒給 `idle_power` 時只有運算段。之後比較 energy_dynamic ＋ energy_idle，且所有 policy 用同一組功率。
+5. 沒給 `idle_power` 時只有運算段，**不可用能耗比較 policy 的優劣**。有給時比較 energy_dynamic ＋ energy_idle，且所有 policy 用同一組功率。
 
 ## 等待策略的兩個假設
 
@@ -110,7 +110,7 @@ runs.csv 建議命名，參數值另存一份以 `run_id` 對應的檔案：
 
 ## B 的建議參數（待會議定案）
 
-對應文末「待 B 確認」的 bias、λ 與功率。
+對應文末「待 B 確認」的 bias 與 λ。
 
 | 參數 | 主實驗 | 敏感度分析 |
 |---|---|---|
@@ -275,5 +275,4 @@ PEFT-wait，條件同上，共用版的標準誤不超過 0.016。400 任務時�
 3. 是否引入 bias，以及幅度。沒有 bias，EMA 只會學到雜訊。
 4. bias 請依 P／E 種類抽：EMA 已改成同種核心共用一格。
 5. λ 的預設值與掃描範圍。
-6. 閒置功率的數值，以及是否同意：每顆核心一個固定值、等資料時也用閒置功率、不考慮休眠。
-7. 0 bytes 時 `comm_time()` 是否回傳 0。若固定加上延遲 L，虛擬入口／出口的邊跨核心時也會多出 L。
+6. 0 bytes 時 `comm_time()` 是否回傳 0。若固定加上延遲 L，虛擬入口／出口的邊跨核心時也會多出 L。
