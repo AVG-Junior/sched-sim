@@ -444,6 +444,7 @@ DagHeftRandomConfig dag_heft_random_config_default(void)
     cfg.beta = 0.5;
     cfg.min_avg_cost = 10.0;
     cfg.max_avg_cost = 50.0;
+    cfg.speed_ratio = 0.0;
     cfg.comm_latency = 0.0;
     cfg.comm_bandwidth = 1.0;
     cfg.add_virtual_entry_exit = false;
@@ -451,24 +452,54 @@ DagHeftRandomConfig dag_heft_random_config_default(void)
     return cfg;
 }
 
-static DAGStatus populate_heft_costs(DAG *dag, int start_id, int count, double min_w, double max_w,
-                                     double beta, DagRng *rng)
+DagHeftRandomConfig dag_main_experiment_config(void)
+{
+    DagHeftRandomConfig cfg = dag_heft_random_config_default();
+    cfg.num_tasks = 100;
+    cfg.max_out_degree = 4;
+    cfg.speed_ratio = 2.0;
+    return cfg;
+}
+
+/*
+ * One task's slowdown on a non-P type. The extra time (ratio - 1) is scaled by a factor
+ * whose mean is 1.4, 1.0 or 0.6 by class. Classes are equally likely, so the overall mean
+ * is the requested ratio.
+ */
+static double draw_slowdown(TaskClass tclass, double ratio, DagRng *rng)
+{
+    double mid = 1.0;
+    if (tclass == TASK_COMPUTE_BOUND) {
+        mid = 1.4;
+    } else if (tclass == TASK_MEMORY_BOUND) {
+        mid = 0.6;
+    }
+    return 1.0 + (ratio - 1.0) * dag_rng_uniform(rng, mid - 0.2, mid + 0.2);
+}
+
+static DAGStatus populate_heft_costs(DAG *dag, int start_id, int count,
+                                     const DagHeftRandomConfig *cfg, DagRng *rng)
 {
     double *costs = (double *)malloc((size_t)dag->num_core_types * sizeof(double));
     if (costs == NULL) {
         return DAG_ERR_ALLOC;
     }
 
-    double lo_factor = 1.0 - 0.5 * beta;
-    double hi_factor = 1.0 + 0.5 * beta;
+    double lo_factor = 1.0 - 0.5 * cfg->beta;
+    double hi_factor = 1.0 + 0.5 * cfg->beta;
 
     for (int offset = 0; offset < count; ++offset) {
         int id = start_id + offset;
         TaskClass tclass = (TaskClass)dag_rng_int(rng, TASK_GENERIC, TASK_MEMORY_BOUND);
-        double avg_w = dag_rng_uniform(rng, min_w, max_w);
+        double avg_w = dag_rng_uniform(rng, cfg->min_avg_cost, cfg->max_avg_cost);
 
         for (int c = 0; c < dag->num_core_types; ++c) {
-            double f = dag_rng_uniform(rng, lo_factor, hi_factor);
+            double f = 1.0;
+            if (cfg->speed_ratio < 1.0) {
+                f = dag_rng_uniform(rng, lo_factor, hi_factor);
+            } else if (c > 0) {
+                f = draw_slowdown(tclass, cfg->speed_ratio, rng);
+            }
             costs[c] = avg_w * f;
         }
 
@@ -490,7 +521,9 @@ DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status)
         !isfinite(cfg->beta) || cfg->beta < 0.0 || cfg->beta >= 2.0 ||
         !isfinite(cfg->min_avg_cost) || cfg->min_avg_cost <= 0.0 || !isfinite(cfg->max_avg_cost) ||
         cfg->max_avg_cost < cfg->min_avg_cost || !isfinite(cfg->comm_latency) ||
-        cfg->comm_latency < 0.0 || !isfinite(cfg->comm_bandwidth) || cfg->comm_bandwidth <= 0.0) {
+        cfg->comm_latency < 0.0 || !isfinite(cfg->comm_bandwidth) || cfg->comm_bandwidth <= 0.0 ||
+        !isfinite(cfg->speed_ratio) || cfg->speed_ratio < 0.0 ||
+        (cfg->speed_ratio > 0.0 && cfg->speed_ratio < 1.0)) {
         set_out_status(out_status, DAG_ERR_INVALID_ARG);
         return NULL;
     }
@@ -510,13 +543,17 @@ DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status)
     (void)snprintf(desc_buf, sizeof(desc_buf), "heft_rand_v%d_a%.2f_deg%d_ccr%.2f_b%.2f_s%llu",
                    real_v, cfg->alpha, cfg->max_out_degree, cfg->ccr, cfg->beta,
                    (unsigned long long)cfg->seed);
+    if (cfg->speed_ratio >= 1.0) {
+        (void)snprintf(desc_buf, sizeof(desc_buf), "main_v%d_a%.2f_deg%d_ccr%.2f_ep%.2f_s%llu",
+                       real_v, cfg->alpha, cfg->max_out_degree, cfg->ccr, cfg->speed_ratio,
+                       (unsigned long long)cfg->seed);
+    }
     dag_set_desc(dag, desc_buf);
 
     DagRng rng;
     dag_rng_seed(&rng, cfg->seed);
 
-    DAGStatus st = populate_heft_costs(dag, base_id, real_v, cfg->min_avg_cost, cfg->max_avg_cost,
-                                       cfg->beta, &rng);
+    DAGStatus st = populate_heft_costs(dag, base_id, real_v, cfg, &rng);
     if (st != DAG_OK) {
         dag_destroy(dag);
         set_out_status(out_status, st);

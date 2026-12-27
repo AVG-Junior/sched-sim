@@ -55,7 +55,13 @@ typedef struct DagHeftRandomConfig {
     double beta;         /**< Heterogeneity factor in [0.0, 2.0): cost in w * (1 +/- beta/2). */
     double min_avg_cost; /**< Minimum task mean execution cost (> 0.0). */
     double max_avg_cost; /**< Maximum task mean execution cost (>= min_avg_cost). */
-    double comm_latency; /**< B6 startup latency L (>= 0.0) used in CCR calibration. */
+    /**
+     * Mean E/P time ratio (>= 1.0), or 0.0 for the paper's cost model (default). When set,
+     * beta is unused, min/max_avg_cost bound the P-core time (type 0), and every other
+     * type is never faster than P. Compute-bound tasks slow down most, memory-bound least.
+     */
+    double speed_ratio;
+    double comm_latency;         /**< B6 startup latency L (>= 0.0) used in CCR calibration. */
     double comm_bandwidth;       /**< B6 bandwidth (> 0.0) used in CCR calibration. */
     bool add_virtual_entry_exit; /**< Wraps roots/sinks with 2 zero-cost virtual nodes. */
     uint64_t seed;               /**< Fixed deterministic random seed. */
@@ -72,6 +78,12 @@ DagRandomConfig dag_random_config_default(void);
 DagHeftRandomConfig dag_heft_random_config_default(void);
 
 /**
+ * Settings of the main experiment: HEFT-shaped graph, 100 tasks, out-degree up to 4,
+ * CCR 1, types {P, E} with E taking twice as long on average. Vary fields from here.
+ */
+DagHeftRandomConfig dag_main_experiment_config(void);
+
+/**
  * Generate a layer-by-layer random DAG with a fixed seed.
  * If cfg->add_virtual_entry_exit is true, total tasks in the returned DAG is
  * cfg->num_tasks + 2 (index 0 = virtual entry, index num_tasks + 1 = virtual exit).
@@ -80,7 +92,8 @@ DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status);
 
 /**
  * Generate a random DAG using HEFT paper parameters (v, alpha, out_degree,
- * CCR, beta, seed) and B6 (L, bw) communication CCR calibration.
+ * CCR, beta, seed) and B6 (L, bw) communication CCR calibration. Set speed_ratio for
+ * P/E cores: with beta alone, each type is drawn independently and P is often slower.
  */
 DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status);
 

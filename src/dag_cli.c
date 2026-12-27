@@ -23,6 +23,9 @@ static void print_usage(const char *prog)
     (void)printf("  %s random [-v tasks] [-c cores] [-f fat] [-r reg] [-d den]"
                  " [-j jump] [-ccr ccr] [-s seed] [--virtual] [-o out.dag]\n",
                  prog);
+    (void)printf("  %s main [-v tasks] [-c types] [-a alpha] [-deg max_out] [-ccr ccr]"
+                 " [-ratio e_over_p] [-s seed] [--virtual] [-o out.dag]\n",
+                 prog);
     (void)printf("  %s gaussian [-m size] [-c cores] [-ccr ccr] [-s seed] [-o out.dag]\n", prog);
     (void)printf("  %s fft [-n points] [-c cores] [-ccr ccr] [-s seed] [-o out.dag]\n", prog);
     (void)printf("  %s inspect <input.dag> [--bw bandwidth] [--verbose]\n", prog);
@@ -190,6 +193,49 @@ int main(int argc, char **argv)
             }
         }
         dag = dag_gen_random(&cfg, &st);
+    } else if (strcmp(cmd, "main") == 0) {
+        DagHeftRandomConfig cfg = dag_main_experiment_config();
+        for (int i = 2; i < argc; ++i) {
+            if (strcmp(argv[i], "-v") == 0 && i + 1 < argc) {
+                if (!parse_int_arg(argv[++i], &cfg.num_tasks, "-v")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
+                if (!parse_int_arg(argv[++i], &cfg.num_core_types, "-c")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "-a") == 0 && i + 1 < argc) {
+                if (!parse_double_arg(argv[++i], &cfg.alpha, "-a")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "-deg") == 0 && i + 1 < argc) {
+                if (!parse_int_arg(argv[++i], &cfg.max_out_degree, "-deg")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "-ccr") == 0 && i + 1 < argc) {
+                if (!parse_double_arg(argv[++i], &cfg.ccr, "-ccr")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "-ratio") == 0 && i + 1 < argc) {
+                if (!parse_double_arg(argv[++i], &cfg.speed_ratio, "-ratio")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
+                if (!parse_u64_arg(argv[++i], &cfg.seed, "-s")) {
+                    return 1;
+                }
+            } else if (strcmp(argv[i], "--virtual") == 0) {
+                cfg.add_virtual_entry_exit = true;
+            } else if (strcmp(argv[i], "--verbose") == 0) {
+                verbose = true;
+            } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+                out_path = argv[++i];
+            } else {
+                print_usage(argv[0]);
+                return 1;
+            }
+        }
+        dag = dag_gen_heft_random(&cfg, &st);
     } else if (strcmp(cmd, "gaussian") == 0) {
         int m = 5;
         int cores = 2;

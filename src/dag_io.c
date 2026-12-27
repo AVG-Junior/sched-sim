@@ -34,6 +34,7 @@ static int read_line_dyn(FILE *fp, char **buf, size_t *cap)
             if (grown == NULL) {
                 return -1;
             }
+            memset(grown + *cap, 0, new_cap - *cap); /* no uninitialized tail */
             *buf = grown;
             *cap = new_cap;
         }

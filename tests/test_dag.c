@@ -369,7 +369,11 @@ static int test_nul_byte_rejected(void)
 
 static bool same_bits(double a, double b)
 {
-    return memcmp(&a, &b, sizeof a) == 0;
+    uint64_t x = 0;
+    uint64_t y = 0;
+    memcpy(&x, &a, sizeof x);
+    memcpy(&y, &b, sizeof y);
+    return x == y;
 }
 
 /* Saving and loading must return exactly the same numbers, not just close ones. */
@@ -454,6 +458,50 @@ static int test_rank_cleared_on_change(void)
     CHECK(dag_compute_rank_u(dag, 1.0) == DAG_OK);
     CHECK_NEAR(dag->nodes[0].rank_u, 11.0, 1e-9);
     dag_destroy(dag);
+    return 0;
+}
+
+/* Main experiment: E is never faster than P, and the mean E/P ratio is the one requested. */
+static int test_main_experiment_costs(void)
+{
+    static const double ratios[] = {1.0, 1.2, 1.5, 2.0, 3.0};
+    for (size_t r = 0; r < sizeof ratios / sizeof ratios[0]; ++r) {
+        double sum = 0.0;
+        double class_sum[3] = {0.0, 0.0, 0.0};
+        int class_n[3] = {0, 0, 0};
+        int n = 0;
+        for (uint64_t seed = 1; seed <= 50; ++seed) {
+            DagHeftRandomConfig cfg = dag_main_experiment_config();
+            cfg.speed_ratio = ratios[r];
+            cfg.seed = seed;
+            DAGStatus st = DAG_OK;
+            DAG *dag = dag_gen_heft_random(&cfg, &st);
+            CHECK(dag != NULL);
+            CHECK_NEAR(dag_compute_ccr(dag, 1.0), cfg.ccr, 1e-9);
+            for (int i = 0; i < dag->num_tasks; ++i) {
+                const TaskNode *t = &dag->nodes[i];
+                double q = t->exec_cost[1] / t->exec_cost[0];
+                CHECK(q >= 1.0);
+                CHECK(t->exec_cost[0] >= cfg.min_avg_cost && t->exec_cost[0] <= cfg.max_avg_cost);
+                sum += q;
+                class_sum[t->task_class] += q;
+                class_n[t->task_class]++;
+                n++;
+            }
+            dag_destroy(dag);
+        }
+        CHECK_NEAR(sum / n, ratios[r], 0.02 * ratios[r]);
+        if (ratios[r] > 1.0) {
+            double generic = class_sum[TASK_GENERIC] / class_n[TASK_GENERIC];
+            CHECK(class_sum[TASK_COMPUTE_BOUND] / class_n[TASK_COMPUTE_BOUND] > generic);
+            CHECK(class_sum[TASK_MEMORY_BOUND] / class_n[TASK_MEMORY_BOUND] < generic);
+        }
+    }
+    DagHeftRandomConfig bad = dag_main_experiment_config();
+    bad.speed_ratio = 0.5; /* E faster than P */
+    DAGStatus st = DAG_OK;
+    CHECK(dag_gen_heft_random(&bad, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
     return 0;
 }
 
@@ -780,6 +828,7 @@ int main(void)
     run_test("test_nul_byte_rejected", test_nul_byte_rejected);
     run_test("test_save_load_exact", test_save_load_exact);
     run_test("test_rank_cleared_on_change", test_rank_cleared_on_change);
+    run_test("test_main_experiment_costs", test_main_experiment_costs);
     run_test("test_random_determinism_and_virtual", test_random_determinism_and_virtual);
     run_test("test_gaussian_and_fft", test_gaussian_and_fft);
     run_test("test_large_scale_10k", test_large_scale_10k);
