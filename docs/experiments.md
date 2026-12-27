@@ -34,7 +34,11 @@ python3 experiments/batch.py --build build --out build/file-report \
   --dag ../sched-dag-a/data/heft_paper_10nodes.dag --seeds 1 2 --sigmas 0 0.4
 ```
 
-`--dag` 可一次列多個不同檔名的圖。此 adapter 將每個執行成本欄對應到一個實體核心；`--p-cores` 標記前幾欄為 P，其餘為 E。跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
+`--dag` 可一次列多個不同檔名的圖。省略 `--e-cores` 時，每個執行成本欄對應到一個實體核心，`--p-cores` 標記前幾欄為 P，其餘為 E。
+
+對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 --e-cores 4` 建立 2P＋4E。核心 0–1 讀 P 欄，核心 2–5 讀 E 欄。A 的 `rank_u` 會依實際核心數加權。檔案中已指定的任務 deadline 仍由上游工作負載提供。
+
+跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
 
 ## D1 靜態排程交接
 

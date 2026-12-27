@@ -120,9 +120,9 @@ static int number(const char *s, double *out)
 
 int main(int argc, char **argv)
 {
-    if (argc != 9 && argc != 10) {
+    if (argc < 9 || argc > 11) {
         (void)fprintf(stderr,
-                      "Usage: %s dag_id prefix seed sigma n_p beta gamma delta [dag_file]\n",
+                      "Usage: %s dag_id prefix seed sigma n_p beta gamma delta [dag_file [n_e]]\n",
                       argv[0]);
         return 2;
     }
@@ -141,18 +141,21 @@ int main(int argc, char **argv)
         !number(argv[7], &weights.gamma) || !number(argv[8], &weights.delta)) {
         return 2;
     }
+    long n_e = -1;
+    if (argc == 11) {
+        errno = 0;
+        n_e = strtol(argv[10], &end, 10);
+        if (end == argv[10] || *end != '\0' || errno != 0 || n_e < 0 || n_e > INT_MAX - n_p) {
+            return 2;
+        }
+    }
     int cores = 0;
     Dag dag = {0};
-    if (workload_load(argc == 10 ? argv[9] : NULL, &dag, &cores) != 0) {
+    if (workload_load(argc >= 10 ? argv[9] : NULL, (int)n_p, (int)n_e, &dag, &cores) != 0) {
         return 2;
     }
-    int rc = -1;
-    if (n_p <= cores) {
-        Config cfg = {&dag, (int)n_p, cores - (int)n_p, (uint64_t)seed, sigma, NULL, NULL};
-        rc = run_grid(cfg, argv[1], argv[2], weights);
-    } else {
-        (void)fprintf(stderr, "Requested %ld P-cores for a %d-column workload\n", n_p, cores);
-    }
+    Config cfg = {&dag, (int)n_p, cores - (int)n_p, (uint64_t)seed, sigma, NULL, NULL};
+    int rc = run_grid(cfg, argv[1], argv[2], weights);
     workload_free();
     return rc == 0 ? 0 : 1;
 }

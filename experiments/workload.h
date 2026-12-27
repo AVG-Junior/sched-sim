@@ -3,8 +3,9 @@
 
 #include "scheduler.h"
 
-/* A worker handles one DAG per process. Each cost column maps to a physical core. */
-int workload_load(const char *path, Dag *dag, int *cores);
+/* A worker handles one DAG per process. n_e < 0 infers the E-core count
+ * from the input columns. Explicit P/E counts also support two type columns. */
+int workload_load(const char *path, int n_p, int n_e, Dag *dag, int *cores);
 void workload_free(void);
 
 #endif

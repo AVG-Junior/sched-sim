@@ -20,8 +20,11 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
     parser.add_argument("--sigmas", type=float, nargs="+", default=[0.0, 0.3, 0.8])
     parser.add_argument("--p-cores", type=int, nargs="+", default=[1], help="leading P columns; remaining columns are E")
+    parser.add_argument("--e-cores", type=int, help="explicit E-core count for .dag inputs")
     parser.add_argument("--weights", action="append", nargs=3, type=float, metavar=("BETA", "GAMMA", "DELTA"))
     args = parser.parse_args()
+    if args.e_cores is not None and (not args.dag or args.e_cores < 0):
+        parser.error("--e-cores requires --dag and a nonnegative count")
     weights = [tuple(w) for w in args.weights] if args.weights else [(1.0, 1.0, 1.0)]
     if any(s < 0 or s >= 2**64 for s in args.seeds) or any(n < 0 for n in args.p_cores):
         parser.error("seeds must be uint64 and core counts must be nonnegative")
@@ -51,7 +54,8 @@ def main():
             inputs[label] = {"source": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
     batch_id = uuid.uuid4().hex
     manifest = {"batch_id": batch_id, "inputs": inputs, "worker": name, "seeds": args.seeds, "sigmas": args.sigmas,
-                "p_cores": args.p_cores, "weights": weights, "ema_lambda": 0, "bias": 1}
+                "p_cores": args.p_cores, "e_cores": args.e_cores, "weights": weights,
+                "ema_lambda": 0, "bias": 1}
     try:
         with new_output(args.out) as output:
             combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights)
@@ -59,6 +63,8 @@ def main():
                 command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p), *map(str, weight)]
                 if graphs[label]:
                     command.append(str(graphs[label]))
+                    if args.e_cores is not None:
+                        command.append(str(args.e_cores))
                 subprocess.run(command, cwd=output, check=True)
             (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             counts = report(output, output)

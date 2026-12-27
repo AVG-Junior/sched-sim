@@ -60,6 +60,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'id="dataset"' in (data / "viewer.html").read_text(encoding="utf-8")
     run("batch.py", "--build", BUILD, "--out", data, success=False)
 
+    if (BUILD / "experiments/sched_file_worker").is_file():
+        graph = root / "two-types.dag"
+        graph.write_text("DAG_FORMAT 1.0\nTASKS 6\nCORES 2\nSEED 0\nDESC two_types\n" +
+                         "".join(f"T {task} 0 1 -1 2 6\n" for task in range(6)), encoding="ascii")
+        six = root / "six-cores"
+        run("batch.py", "--build", BUILD, "--dag", graph, "--out", six,
+            "--p-cores", 2, "--e-cores", 4, "--seeds", 1, "--sigmas", 0)
+        file_runs = read(six / "runs.csv")
+        assert len(file_runs) == 8
+        assert all((r["n_p"], r["n_e"], r["rc"]) == ("2", "4", "0") for r in file_runs)
+        rr = next(r for r in file_runs if r["policy"] == "round-robin")
+        durations = {int(t["core"]): float(t["finish"]) - float(t["start"])
+                     for t in read(six / "tasks.csv") if t["run_id"] == rr["run_id"]}
+        assert durations == {0: 2, 1: 2, 2: 6, 3: 6, 4: 6, 5: 6}
+
     legacy = root / "legacy"
     run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)
     old = read(legacy / "summary.csv")
