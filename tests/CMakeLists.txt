@@ -21,6 +21,11 @@ target_link_libraries(test_noise PRIVATE schedsim sched_flags)
 add_test(NAME noise COMMAND test_noise)
 set_tests_properties(noise PROPERTIES LABELS "unit")
 
+add_executable(test_model test_model.c)
+target_link_libraries(test_model PRIVATE sched_b schedsim sched_flags)
+add_test(NAME model COMMAND test_model)
+set_tests_properties(model PROPERTIES LABELS "unit")
+
 add_executable(test_dag test_dag.c)
 target_link_libraries(test_dag PRIVATE dag sched_flags)
 target_compile_definitions(test_dag PRIVATE DAG_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
