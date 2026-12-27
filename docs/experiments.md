@@ -43,25 +43,24 @@ python3 experiments/batch.py --build build --out build/adaptation-sweep \
   --ema-lambdas 0 0.2 --bias-amplitudes 0 0.2 0.4
 ```
 
-每個策略共用同一組任務類型 × P/E 的 bias，分別在 `1 ± amplitude` 內均勻抽樣。bias 使用獨立於執行雜訊的亂數流，並在不同 λ、σ、幅度間保留相同的亂數樣本。幅度為 0 時所有因子為 1。EMA 掃描一律包含 λ = 0 的對照，實驗也保留 bias = 0 的組別。整合 #17 的引擎依任務類型與 P／E 更新 EMA。
+每個策略共用同一組任務類型 × P/E 的 bias，分別在 `1 ± amplitude` 內均勻抽樣。bias 使用獨立於執行雜訊的亂數流，並在不同 λ、σ、幅度間保留相同的亂數樣本。幅度為 0 時所有因子為 1。工具會自動加入 λ = 0 的對照；bias = 0 不會自動加入，`--bias-amplitudes` 要自行列出 0。整合 #17 的引擎依任務類型與 P／E 更新 EMA。
 
 ### 讀取 A 的 .dag 檔
 
-可以將 A 的 checkout 路徑交給 CMake，與本分支的模擬引擎一起建置。若已整合 A 的 `dag` target，建置系統會直接使用它。
+A 與 B 的模組已在 repo 內，直接建置即可。
 
 ```sh
-git worktree add --detach ../sched-dag-a origin/feat/a-dag-module
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSCHED_DAG_SOURCE_DIR=../sched-dag-a
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 python3 experiments/batch.py --build build --out build/file-report \
-  --dag ../sched-dag-a/data/heft_paper_10nodes.dag --seeds 1 2 --sigmas 0 0.4
+  --dag data/heft_paper_10nodes.dag --seeds 1 2 --sigmas 0 0.4
 ```
 
 `--dag` 可一次列多個不同檔名的圖。兩欄成本檔必須指定 `--e-cores`。其他欄數在省略 `--e-cores` 時，每欄對應一個實體核心，`--p-cores` 標記前幾欄為 P，其餘為 E。
 
 對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 4 --e-cores 4` 比較 2P＋4E 和 4P＋4E。每次載入都用 A 在 #6 提供的 `dag_export_csr_for_cores()` 依當次核心數重算 rank_u。指定正值 `--graph-deadline` 時，A 會在算完 rank_u 後重新分配任務期限。預設值 0 沿用檔案中的期限。
 
-`--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。CMake 已有 `sched_b` 時直接連結，整合前可用 `-DSCHED_MODEL_SOURCE_DIR=/path/to/module-b` 指向 B 的 checkout。其餘建置使用相同通訊參數的參考模型。三個批次參數都會記錄在 `manifest.json`。
+`--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。兩者與 `--graph-deadline` 都記錄在 `manifest.json`；前兩項不在 `settings.csv`，分析時也不會分組，不同通訊設定的結果不可合併。`SCHED_DAG_SOURCE_DIR` 與 `SCHED_MODEL_SOURCE_DIR` 是整合前的選項，現在設定了也沒有作用。
 
 正式實驗可用 `--seed-map seeds.csv` 指定每張圖一個 seed，CSV 欄位為 `dag_id,seed`，圖名使用 DAG 檔名的 stem。相同圖的各策略及掃描條件共用該 seed。`--deadline-k 1.5` 依每張圖、每種核心配置的靜態 HEFT 預估 makespan 乘以 k 分配期限，與 `--graph-deadline` 擇一。各圖的平均與跨圖樣本標準差另存 `summary_across_dags.csv`，跨圖摘要假設輸入的圖屬於同一實驗條件，CCR 請分批執行。
 
@@ -72,6 +71,83 @@ python3 experiments/batch.py --build build --out build/file-report \
 以 B 的模型進行功率或 weighted 策略實驗時，確認 `settings.csv` 的 `model` 是 `module-b`。此模式呼叫 B 的 `sched_model_set()`、`sched_model_set_times()` 和 `bias_build()`，功率取自 B 的預設值或命令列。引擎支援 `idle_power` 且連結 B 時，批次會提供 P／E 閒置功率，輸出閒置與總能耗。參考模型的運算功率各為 1，功率參數以 `settings.csv` 為準。
 
 跨核傳輸由 `--comm-latency` 和 `--comm-bandwidth` 指定，同核傳輸時間為 0。功率取決於實際連結的模型與 `--power`；預設通訊參數為 L = 0、頻寬 1 byte/μs。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
+
+### 正式批次（40 格）
+
+參數取自 [cost_model.md](cost_model.md) 的「B 的建議參數」，目前仍待定案；參數若有更動，這裡的指令要一起改。在 repo 根目錄用 bash 執行：
+
+```bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release -j
+
+out=build-release/formal
+mkdir -p $out/dag
+for ccr in 0.1 1 2 5 10; do
+  n=300
+  if [ $ccr = 1 ]; then n=1000; fi
+  for s in $(seq 1 $n); do
+    ./build-release/dag_cli main -v 100 -ratio 2 -ccr $ccr -s $s -o $out/dag/ccr${ccr}_s$s.dag >/dev/null
+  done
+done
+
+batch() { # 名稱 CCR 第一張圖 最後一張圖 其餘參數
+  local name=$1 ccr=$2 first=$3 last=$4 s
+  local dags=()
+  shift 4
+  echo dag_id,seed >$out/$name-seeds.csv
+  for s in $(seq $first $last); do
+    dags+=($out/dag/ccr${ccr}_s$s.dag)
+    echo ccr${ccr}_s$s,$s >>$out/$name-seeds.csv
+  done
+  python3 experiments/batch.py --build build-release --out $out/$name \
+    --dag "${dags[@]}" --seed-map $out/$name-seeds.csv \
+    --p-cores 2 --e-cores 4 --sigmas 0.3 --deadline-k 1.2 \
+    --power 526 48 117 33 --no-viewer "$@"
+}
+
+# 24 格：CCR 0.1、2、5、10
+for ccr in 0.1 2 5 10; do
+  batch ccr$ccr $ccr 1 300 --weights 1 0 0 --bias-amplitudes 0 0.2 0.4 --ema-lambdas 0 0.2
+done
+# 12 格：CCR 1，拆成前 300 張與其餘 700 張
+batch ccr1-a 1 1 300 --weights 1 0 0 --bias-amplitudes 0 0.2 0.4 --ema-lambdas 0 0.1 0.2 0.3
+batch ccr1-b 1 301 1000 --weights 1 0 0 --bias-amplitudes 0 0.2 0.4 --ema-lambdas 0 0.1 0.2 0.3
+# 4 格：CCR 1 的 β 掃描
+batch ccr1-beta 1 1 300 --weights 0.25 0 0 --weights 0.5 0 0 --weights 1.5 0 0 --weights 2 0 0 \
+  --bias-amplitudes 0.2 --ema-lambdas 0
+```
+
+每批結束時應顯示 `0 failed`。各目錄的 `summary_across_dags.csv` 就是該批的跨圖結果；CCR 1 還要合併兩次：
+
+```bash
+merge() { # 新目錄 來源目錄…
+  local to=$1 f d
+  shift
+  mkdir $to
+  for f in runs tasks cores transfers settings; do
+    cp $1/$f.csv $to/$f.csv
+    for d in "${@:2}"; do tail -n +2 $d/$f.csv >>$to/$f.csv; done
+  done
+}
+
+merge $out/ccr1-all $out/ccr1-a $out/ccr1-b
+python3 experiments/analyze.py $out/ccr1-all --out $out/ccr1-all-report
+merge $out/ccr1-weights $out/ccr1-a $out/ccr1-beta
+python3 experiments/analyze.py $out/ccr1-weights --out $out/ccr1-weights-report
+```
+
+| 要看什麼 | 用哪一份 |
+| --- | --- |
+| CCR 1 的 bias 與 λ（1000 張圖） | `ccr1-all-report` |
+| CCR 之間的比較（各 300 張圖） | `ccr1-a` 與 `ccr0.1`、`ccr2`、`ccr5`、`ccr10` |
+| β 的比較（300 張圖，bias ±0.2、λ = 0） | `ccr1-weights-report` |
+
+- 只有上面兩組可以合併。不同 CCR 合併後會平均成同一列，而且不會警告。
+- 同一組圖的 λ 要放在同一批。每批都會自動加跑 λ = 0，分批再合併會讓對照重複，EMA 比值變成空白，或只算到部分的圖。
+- 不同圖要用不同 seed，工具不會檢查。bias 表只由 seed 決定，seed 相同的圖會用到同一組 bias。
+- 先看 `graphs` 欄是否等於預期的圖數，再使用結果。中斷的批次不會續跑，也沒有標記，請刪掉該目錄重跑。
+- 共 367,200 個 run。原始資料約 14 GB，兩次合併再多約 11 GB，分析完可刪掉 `ccr1-all` 與 `ccr1-weights`。
+- 一定要用 Release。README 的測試指令建出的是 Debug，排程耗時約為兩倍，manifest 也不會記錄。
 
 ## D1 靜態排程交接
 

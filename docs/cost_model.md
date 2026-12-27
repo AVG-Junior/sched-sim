@@ -108,6 +108,8 @@ runs.csv 建議命名，參數值另存一份以 `run_id` 對應的檔案：
 | 加權 | `weighted` | `idle`／`wait` |
 | 加權＋EMA | `weighted` | `idle-ema`／`wait-ema` |
 
+批次工具不寫 `ema` 字樣：開不開 EMA 時 policy 與 variant 都相同，要用 `run_id` 對應 settings.csv 的 `ema_lambda` 區分。
+
 ## B 的建議參數（待會議定案）
 
 | 參數 | 主實驗 | 敏感度分析 |
@@ -126,7 +128,7 @@ runs.csv 建議命名，參數值另存一份以 `run_id` 對應的檔案：
 - 基準點：CCR 1、bias ±0.2、λ = 0、k = 1.2、β = 1。
 - 每張圖一個 seed，該圖的所有策略與條件共用。五個 CCR 用同一批圖 seed（從 1 開始），只有資料量不同，可以配對。
 
-**跑法**：不全部交叉，共 40 格，除另外註明外每格 300 張圖，k = 1.2：
+**跑法**：不全部交叉，共 40 格，除另外註明外每格 300 張圖，k = 1.2。完整指令見[批次實驗說明](experiments.md)的「正式批次」：
 
 | 格數 | CCR | bias | λ | β |
 |---|---|---|---|---|
@@ -136,7 +138,7 @@ runs.csv 建議命名，參數值另存一份以 `run_id` 對應的檔案：
 
 - β = 0 等於 EFT-wait，不必另跑。和 300 張圖的格子比較時，CCR 1 只取相同的前 300 張。
 - δ = 0 時 k 不影響排程，1.1 與 1.5 可用 tasks.csv 的 `lft` 按比例換算。k = 1.5 對一般策略偏寬鬆，但 β = 1.5、2 需要它。
-- 不同 CCR、k、功率的結果要分開存放。`summary_across_dags.csv` 不分這三項，放在一起會平均成同一列，而且不會警告。
+- 不同 CCR、L、bw 的結果要分開存放與分析。`summary_across_dags.csv` 不分這三項，放在一起會平均成同一列，而且不會警告。k 與功率已會分組。
 
 **功率來源**：Android 4.14 核心的 [juno-sched-energy.dtsi](https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.14/arch/arm64/boot/dts/arm/juno-sched-energy.dtsi)，每核數值，取最高頻率與最淺的閒置狀態，不含叢集共用的功率。Juno r2 是 2 顆 A72 ＋ 4 顆 A53，與 2P＋4E 相同。報告中須說明：
 
