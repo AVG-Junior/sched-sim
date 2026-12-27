@@ -11,7 +11,7 @@ extern "C" {
 typedef struct {
     int v, n_cores;
     const double *cost; /* [v * n_cores], cost[(size_t)task * n_cores + core], microseconds */
-    const double *rank; /* [v], mean cost of each task's row (rank_oct) */
+    const double *rank; /* [v], row means (rank_oct), rounded on A's shared 40-bit scale */
 } PeftOct;
 
 /* After configuring the workload's est_time()/comm_time(), build once before

@@ -239,7 +239,8 @@ static void test_peft_oct(void)
         CHECK(fabs(n9[0] - 20.0) < 1e-9);
         CHECK(fabs(n9[1] - 7.0) < 1e-9);
         CHECK(fabs(n9[2] - 16.0) < 1e-9);
-        CHECK(fabs(oct.rank[8] - 43.0 / 3.0) < 1e-9);
+        /* n1 has the largest rank (139/3), setting a 2^-34 step for every row. */
+        CHECK(fabs(oct.rank[8] - 0x1.caaaaaaaa8000p+3) < 1e-13);
         const double *n10 = &oct.cost[9 * stride];
         for (size_t core = 0; core < stride; core++) {
             CHECK(fabs(n10[core]) < 1e-9);
@@ -253,6 +254,20 @@ static void test_peft_oct(void)
     Dag cycle = {.v = 1, .e = 1, .succ_off = offsets, .succ = successors};
     CHECK(sched_peft_oct_build(&cycle, 1, &oct) == SCHED_ERR_DEADLOCK);
     CHECK(oct.cost == NULL && oct.rank == NULL);
+    sched_peft_oct_free(&oct);
+
+    /* Different rows with the same sum used to differ by one rounding bit. */
+    int tie_offsets[] = {0, 1, 2, 2, 2};
+    int tie_successors[] = {2, 3};
+    double tie_bytes[] = {1, 6};
+    Dag equal = {
+        .v = 4, .e = 2, .succ_off = tie_offsets, .succ = tie_successors, .edge_data = tie_bytes};
+    rc = sched_peft_oct_build(&equal, NC, &oct);
+    CHECK(rc == SCHED_OK);
+    if (rc == SCHED_OK) {
+        CHECK(fabs(oct.rank[0] - 35.0 / 3.0) < 1e-9);
+        CHECK(!(oct.rank[0] < oct.rank[1]) && !(oct.rank[1] < oct.rank[0]));
+    }
     sched_peft_oct_free(&oct);
 }
 

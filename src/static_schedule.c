@@ -43,7 +43,7 @@ typedef struct {
     int *link; /* The core head or previous task's next_on_core. */
 } Placement;
 
-typedef enum { STATIC_HEFT, STATIC_PEFT, STATIC_CPOP } StaticPolicy;
+typedef enum { STATIC_HEFT, STATIC_PEFT, STATIC_CPOP, STATIC_PETS } StaticPolicy;
 
 static int higher_rank(const void *left, const void *right)
 {
@@ -277,10 +277,130 @@ static int dag_order(const Dag *dag, int *order, int *indegree)
     return count == dag->v ? SCHED_OK : SCHED_ERR_DEADLOCK;
 }
 
+/* Match A's round_ranks(): use one 40-bit scale derived from the largest rank.
+ * Keep the original OCT costs for processor selection. */
+static void round_oct_ranks(double *rank, int tasks, double max_rank)
+{
+    if (max_rank <= 0.0) {
+        return;
+    }
+    enum { RANK_BITS = 40 };
+    int exponent;
+    (void)frexp(max_rank, &exponent);
+    int shift = RANK_BITS - exponent;
+    for (int task = 0; task < tasks; task++) {
+        double rounded = ldexp(nearbyint(ldexp(rank[task], shift)), -shift);
+        if (isfinite(rounded)) {
+            rank[task] = rounded;
+        }
+    }
+}
+
+typedef struct {
+    int task, level;
+    double acc, score;
+} PetsPriority;
+
+static int compare_pets_priority(const void *left, const void *right)
+{
+    const PetsPriority *a = left;
+    const PetsPriority *b = right;
+    if (a->level != b->level) {
+        return a->level < b->level ? -1 : 1;
+    }
+    if (a->score > b->score) {
+        return -1;
+    }
+    if (a->score < b->score) {
+        return 1;
+    }
+    if (a->acc < b->acc) {
+        return -1;
+    }
+    if (a->acc > b->acc) {
+        return 1;
+    }
+    return a->task - b->task;
+}
+
+static int pets_priorities(const Dag *dag, const StaticWork *work, int n_cores, const int *order,
+                           PetsPriority *priorities)
+{
+    for (int i = 0; i < dag->v; i++) {
+        int task = order[i];
+        PetsPriority *entry = &priorities[task];
+        entry->task = task;
+        for (int core = 0; core < n_cores; core++) {
+            double duration = est_time(task, core);
+            if (!isfinite(duration) || duration < 0.0) {
+                return SCHED_ERR_VALUE;
+            }
+            entry->acc += duration / (double)n_cores;
+        }
+        double dtc = 0.0;
+        for (int k = dag->succ_off[task]; k < dag->succ_off[task + 1]; k++) {
+            dtc += average_comm(n_cores, edge_bytes(dag, k));
+        }
+        double predecessor_rank = 0.0;
+        for (int k = work->tasks[task].first_pred; k >= 0; k = work->incoming[k].next) {
+            const PetsPriority *parent = &priorities[work->incoming[k].src];
+            if (entry->level <= parent->level) {
+                entry->level = parent->level + 1;
+            }
+            predecessor_rank = fmax(predecessor_rank, parent->score);
+        }
+        entry->score = entry->acc + dtc + predecessor_rank;
+        if (!isfinite(entry->score)) {
+            return SCHED_ERR_VALUE;
+        }
+    }
+    return SCHED_OK;
+}
+
+static int init_pets(const Dag *dag, const StaticWork *work, int n_cores, int *order, double *rank)
+{
+    size_t tasks = (size_t)dag->v;
+    int *indegree = calloc(tasks, sizeof *indegree);
+    PetsPriority *priorities = calloc(tasks, sizeof *priorities);
+    int rc = SCHED_ERR_NOMEM;
+    if (indegree != NULL && priorities != NULL) {
+        rc = dag_order(dag, order, indegree);
+        if (rc == SCHED_OK) {
+            rc = pets_priorities(dag, work, n_cores, order, priorities);
+        }
+        if (rc == SCHED_OK) {
+            double max_score = 0.0, max_acc = 0.0;
+            for (size_t i = 0; i < tasks; i++) {
+                max_score = fmax(max_score, priorities[i].score);
+                max_acc = fmax(max_acc, priorities[i].acc);
+            }
+            int score_exp = 0, acc_exp = 0;
+            (void)frexp(max_score, &score_exp);
+            (void)frexp(max_acc, &acc_exp);
+            int score_shift = 40 - score_exp;
+            int acc_shift = 40 - acc_exp;
+            for (size_t i = 0; i < tasks; i++) {
+                priorities[i].score =
+                    ldexp(nearbyint(ldexp(priorities[i].score, score_shift)), -score_shift);
+                priorities[i].acc =
+                    ldexp(nearbyint(ldexp(priorities[i].acc, acc_shift)), -acc_shift);
+            }
+            qsort(priorities, tasks, sizeof *priorities, compare_pets_priority);
+            for (int i = 0; i < dag->v; i++) {
+                rank[priorities[i].task] = (double)(dag->v - i);
+            }
+        }
+    }
+    free(priorities);
+    free(indegree);
+    return rc;
+}
+
 static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail, double *cost,
                     double *rank)
 {
     size_t stride = (size_t)n_cores;
+    double max_rank = 0.0;
     for (int i = dag->v - 1; i >= 0; i--) {
         int task = order[i];
         size_t row = (size_t)task * stride;
@@ -304,7 +424,9 @@ static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail,
         if (!isfinite(rank[task])) {
             return SCHED_ERR_VALUE;
         }
+        max_rank = fmax(max_rank, rank[task]);
     }
+    round_oct_ranks(rank, dag->v, max_rank);
     return SCHED_OK;
 }
 
@@ -484,7 +606,8 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPoli
     int *core_off = calloc((size_t)n_cores + 1, sizeof *core_off);
     int *seq = calloc((size_t)dag->v, sizeof *seq);
     PeftOct oct = {0};
-    double *rank = policy == STATIC_CPOP ? calloc((size_t)dag->v, sizeof *rank) : NULL;
+    int needs_rank = policy == STATIC_CPOP || policy == STATIC_PETS;
+    double *rank = needs_rank ? calloc((size_t)dag->v, sizeof *rank) : NULL;
     work.rank = policy == STATIC_HEFT ? dag->rank_u : rank;
     StaticPlan plan = {.table = {dag->v, n_cores, core_off, seq}};
     plan.planned_start = calloc((size_t)dag->v, sizeof *plan.planned_start);
@@ -493,7 +616,7 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPoli
     int rc = SCHED_ERR_NOMEM;
     if (work.tasks != NULL && (dag->e == 0 || work.incoming != NULL) && work.core_head != NULL &&
         core_off != NULL && seq != NULL && plan.planned_start != NULL &&
-        plan.planned_finish != NULL && (policy != STATIC_CPOP || rank != NULL) &&
+        plan.planned_finish != NULL && (!needs_rank || rank != NULL) &&
         heap_init(&work.ready, sizeof(ReadyTask), (size_t)dag->v, higher_rank) == HEAP_OK) {
         rc = init_graph(dag, &work);
     }
@@ -504,6 +627,9 @@ static int build_static(const Dag *dag, int n_cores, StaticPlan *out, StaticPoli
     }
     if (rc == SCHED_OK && policy == STATIC_CPOP) {
         rc = init_cpop(dag, &work, n_cores, seq, rank);
+    }
+    if (rc == SCHED_OK && policy == STATIC_PETS) {
+        rc = init_pets(dag, &work, n_cores, seq, rank);
     }
     if (rc == SCHED_OK) {
         rc = build_plan(dag, &work, &plan);
@@ -550,6 +676,11 @@ int sched_peft_build(const Dag *dag, int n_cores, StaticPlan *out)
 int sched_cpop_build(const Dag *dag, int n_cores, StaticPlan *out)
 {
     return build_static(dag, n_cores, out, STATIC_CPOP);
+}
+
+int sched_pets_build(const Dag *dag, int n_cores, StaticPlan *out)
+{
+    return build_static(dag, n_cores, out, STATIC_PETS);
 }
 
 void sched_heft_free(HeftSchedule *plan)
