@@ -32,6 +32,9 @@ typedef struct {
     double energy; /* dynamic, sum over the core's tasks */
     int is_perf;   /* 1 = P-core, 0 = E-core */
     int n_tasks;
+    /* RunOptions.idle_power * (makespan - busy), so waiting for data counts as well;
+     * NAN without an idle_power. */
+    double energy_idle;
 } CoreTrace;
 
 /* One DAG edge. start = finish of src; arrive = start + comm_time, or start if
@@ -47,8 +50,9 @@ typedef struct {
     TransferTrace *transfers; /* [e], every DAG edge, aligned with Dag.succ */
     double transfer_volume;   /* bytes over cross-core edges */
     int v, n_cores, e;
-    int task_miss; /* tasks with miss = 1; -1 if no task has a deadline */
-    int dag_miss;  /* 1 if any exit task misses, else 0; -1 if no exit task has a deadline */
+    int task_miss;      /* tasks with miss = 1; -1 if no task has a deadline */
+    int dag_miss;       /* 1 if any exit task misses, else 0; -1 if no exit task has a deadline */
+    double energy_idle; /* sum over the cores; NAN without an idle_power */
 } RunTrace;
 
 /* Like run(), and fills *trace unless it is NULL. *trace is output only: it is

@@ -183,6 +183,8 @@ static void check_tasks(Ctx *c)
 static void check_cores(Ctx *c)
 {
     const TaskTrace *t = c->tr->tasks;
+    const double *power = c->opts != NULL ? c->opts->idle_power : NULL;
+    double total = 0;
     int k = 0;
     sort_ids(c, c->order, by_core);
     for (int j = 0; j < c->nc; j++) {
@@ -206,7 +208,13 @@ static void check_cores(Ctx *c)
         expect(c, o->n_tasks == n && o->is_perf == (j < c->cfg->n_p), "core row", j);
         expect(c, near(c, o->busy, busy) && near(c, o->wait, wait), "busy and wait sums", j);
         expect(c, near(c, o->idle, idle) && near(c, o->energy, en), "idle and energy sums", j);
+        const double en_idle = power != NULL ? power[j] * (wait + idle) : (double)NAN;
+        expect(c, power != NULL ? near(c, o->energy_idle, en_idle) : isnan(o->energy_idle),
+               "idle energy = idle power * (wait + idle)", j);
+        total += en_idle;
     }
+    expect(c, power != NULL ? near(c, c->tr->energy_idle, total) : isnan(c->tr->energy_idle),
+           "total idle energy", 0);
 }
 
 /* A table run waits for nothing else: each task goes as soon as it is ready, the task

@@ -1,7 +1,7 @@
 /*
  * test_csv.c — CSV output on the HEFT example. The four files must equal
- * tests/expected/csv/ byte for byte; those come from gen_heft_examples.py,
- * which shares no code with the engine. Also: missing data, bad arguments and
+ * tests/expected/csv/ byte for byte, and with an idle power csv_idle_energy/; those come from
+ * gen_heft_examples.py, which shares no code with the engine. Also: missing data, bad arguments and
  * write errors.
  */
 #include "heft_fixture.h"
@@ -103,13 +103,27 @@ static void append_static(const CsvFiles *c, Config cfg, const char *run_id, con
     sched_static_free(&plan);
 }
 
+static void compare_file(FILE *f, const char *path)
+{
+    static char got[CAP];
+    static char want[CAP];
+    FILE *w = fopen(path, "rb");
+    CHECK(w != NULL);
+    CHECK(slurp(w, want)[0] != '\0' && strlen(want) < CAP - 1);
+    if (strcmp(slurp(f, got), want) != 0) {
+        (void)fprintf(stderr, "%s differs; got:\n%s", path, got);
+        failures++;
+    }
+    if (w != NULL) {
+        (void)fclose(w);
+    }
+}
+
 static void test_golden(void)
 {
     static const char *const path[NF] = {
         SCHED_EXPECTED_DIR "/csv/runs.csv", SCHED_EXPECTED_DIR "/csv/tasks.csv",
         SCHED_EXPECTED_DIR "/csv/cores.csv", SCHED_EXPECTED_DIR "/csv/transfers.csv"};
-    static char got[CAP];
-    static char want[CAP];
     Dag d = heft_make_dag(1);
     d.task_type = heft_type; /* n_p = 1, n_e = 2 below: N_PERF in the generator */
     d.deadline = heft_lft;
@@ -135,7 +149,7 @@ static void test_golden(void)
         CHECK(append(&c, &fail, &cfg, NULL, 0) == SCHED_ERR_DEADLOCK);
         const CostParams cp = {1.5, 1.5, 2, 1, NULL};
         Policy pol = sched_policy_weighted(&cp);
-        const RunOptions opts = {0.25, heft_bias, HEFT_NTYPES, NULL};
+        const RunOptions opts = {0.25, heft_bias, HEFT_NTYPES, NULL, NULL};
         CsvRunInfo we = {"heft-weighted-ema", "heft10", NULL, "wait-ema", NULL, NULL};
         cfg.table = NULL;
         cfg.policy = &pol;
@@ -145,17 +159,48 @@ static void test_golden(void)
 
         FILE *f[NF] = {c.runs, c.tasks, c.cores, c.transfers};
         for (int i = 0; i < NF; i++) {
-            FILE *w = fopen(path[i], "rb");
-            CHECK(w != NULL);
-            CHECK(slurp(w, want)[0] != '\0' && strlen(want) < CAP - 1);
-            if (strcmp(slurp(f[i], got), want) != 0) {
-                (void)fprintf(stderr, "%s differs; got:\n%s", path[i], got);
-                failures++;
-            }
-            if (w != NULL) {
-                (void)fclose(w);
-            }
+            compare_file(f[i], path[i]);
         }
+    }
+    close_all(&c);
+}
+
+/* IDLE_POWER in the generator: four of the runs above, now with energy_idle filled in. */
+static void test_golden_idle_energy(void)
+{
+    static const double idle_power[HEFT_NC] = {0.5, 0.25, 0.125};
+    const RunOptions opts = {0, NULL, 0, NULL, idle_power};
+    const RunOptions ema = {0.25, heft_bias, HEFT_NTYPES, NULL, idle_power};
+    Dag d = heft_make_dag(1);
+    d.task_type = heft_type;
+    d.deadline = heft_lft;
+    StaticSchedule t = heft_make_table();
+    int bad_seq[HEFT_NT] = {1, 7, 3, 5, 8, 9, 2, 0, 4, 6};
+    StaticSchedule bad = t;
+    bad.seq = bad_seq;
+    const CostParams cp = {1.5, 1.5, 2, 1, NULL};
+    const Policy pol = sched_policy_weighted(&cp);
+    const CsvRunInfo info[4] = {
+        {"heft-eft", "heft10", NULL, NULL, NULL, NULL},
+        {"heft-static", "heft10", "static-heft", NULL, NULL, NULL},
+        {"heft-bad-order", "heft10", "static-heft", "bad-order", NULL, NULL},
+        {"heft-weighted-ema", "heft10", NULL, "wait-ema", NULL, NULL}};
+    const Config cfg[4] = {{&d, 1, 2, 1, 0.0, &sched_policy_eft, NULL},
+                           {&d, 1, 2, 1, 0.0, NULL, &t},
+                           {&d, 1, 2, 1, 0.0, NULL, &bad},
+                           {&d, 1, 2, 1, 0.0, &pol, NULL}};
+    CsvFiles c = {tmpfile(), NULL, tmpfile(), NULL};
+    CHECK(c.runs != NULL && c.cores != NULL);
+    if (c.runs != NULL && c.cores != NULL) {
+        CHECK(csv_write_headers(&c) == SCHED_OK);
+        for (int k = 0; k < 4; k++) {
+            heft_power[0] = k == 3 ? 3 : 1;
+            CHECK(append(&c, &info[k], &cfg[k], k == 3 ? &ema : &opts, 0) ==
+                  (k == 2 ? SCHED_ERR_DEADLOCK : SCHED_OK));
+        }
+        heft_power[0] = 1;
+        compare_file(c.runs, SCHED_EXPECTED_DIR "/csv_idle_energy/runs.csv");
+        compare_file(c.cores, SCHED_EXPECTED_DIR "/csv_idle_energy/cores.csv");
     }
     close_all(&c);
 }
@@ -275,6 +320,7 @@ static void test_bad_arguments(void)
 int main(void)
 {
     test_golden();
+    test_golden_idle_energy();
     test_missing_data();
     test_bad_arguments();
     if (failures != 0) {

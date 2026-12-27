@@ -69,13 +69,24 @@ B 的實作在 `src/model.c`，連結 `sched_b`。執行前用 `sched_model_set(
 - σ = 0 且沒有 bias 時，結果與計畫相同。
 - 固定順序下，它不會比現行（盡早開始）模式快；用途是對照。
 
+## 閒置能耗
+
+`RunOptions.idle_power` 給每顆核心的閒置功率（單位 = `energy()` 的單位 ÷ μs），適用於任何 policy。
+
+核心的閒置能耗 = 閒置功率 ×（makespan − 運算時間）
+
+- 等資料的時間也算，因為核心此時沒有運算；最後一個任務完成後，算到整個 run 的 makespan 為止。
+- 只用於輸出（`RunTrace` 與 CSV 的 `energy_idle`）。policy 看不到它，排程不會改變；加權成本的 E 仍只含運算段。
+- 沒給時是「未知」，不是 0：`RunTrace` 為 NaN，CSV 留空。
+- `Result.energy` 仍只有運算段。
+
 ## 比較時必須遵守
 
 1. 同一組比較的所有 policy，包含照表執行，都經由 `run_with()` 傳入**同一張 bias 表**。
 2. bias 不可用 `Config.seed` 的同一條亂數抽，否則會與雜訊相關。
 3. 對照要配對：加權（`wait` = 0）與 `dynamic-peft` 比 `dynamic-eft`；加權（`wait` = 1）與 `dynamic-peft-wait` 比 `dynamic-eft-wait`。
 4. 一定要有 λ = 0 的對照。
-5. B 提供閒置功率之前，**不可用能耗比較 policy 的優劣**：目前只算運算段。
+5. B 提供閒置功率之前，**不可用能耗比較 policy 的優劣**：沒給 `idle_power` 時只有運算段。之後比較 energy_dynamic ＋ energy_idle，且所有 policy 用同一組功率。
 
 ## 等待策略的兩個假設
 
@@ -237,4 +248,5 @@ k = 1.05 時整張圖的逾期率多半接近飽和，分不出策略。k = 1.5 
 3. 是否引入 bias，以及幅度。沒有 bias，EMA 只會學到雜訊。
 4. EMA 是否讓同種核心共用一格。bias 已依 P／E 種類抽，但引擎的 EMA 仍是每顆核心一格；共用後樣本多好幾倍。
 5. λ 的預設值與掃描範圍。
-6. 0 bytes 時 `comm_time()` 是否回傳 0。若固定加上延遲 L，虛擬入口／出口的邊跨核心時也會多出 L。
+6. 閒置功率的數值，以及是否同意：每顆核心一個固定值、等資料時也用閒置功率、不考慮休眠。
+7. 0 bytes 時 `comm_time()` 是否回傳 0。若固定加上延遲 L，虛擬入口／出口的邊跨核心時也會多出 L。

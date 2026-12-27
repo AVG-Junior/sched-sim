@@ -127,6 +127,7 @@ struct SimState {
     double *noise;             /* per-task lognormal multiplier, from cfg->seed */
     const double *bias;        /* [n_types * n_cores] from RunOptions, or NULL */
     const double *not_before;  /* [v] from RunOptions, or NULL */
+    const double *idle_power;  /* [n_cores] from RunOptions, or NULL */
     double ema_lambda;
     double *ema;       /* [n_types * n_cores] learned ratios; NULL = EMA off */
     CostScales scales; /* NaN unless the policy is sched_policy_weighted */
@@ -413,6 +414,11 @@ static int validate_options(const Config *cfg, const RunOptions *o)
             return SCHED_ERR_ARG;
         }
     }
+    for (int j = 0; o->idle_power != NULL && j < cfg->n_p + cfg->n_e; j++) {
+        if (!isfinite(o->idle_power[j]) || o->idle_power[j] < 0.0) {
+            return SCHED_ERR_ARG;
+        }
+    }
     if (!(o->ema_lambda >= 0.0) || o->ema_lambda > 1.0) {
         return SCHED_ERR_ARG;
     }
@@ -529,6 +535,7 @@ static int init_options(SimState *s, const RunOptions *o)
 {
     s->bias = o->bias;
     s->not_before = o->not_before;
+    s->idle_power = o->idle_power;
     s->ema_lambda = o->ema_lambda;
     if (o->ema_lambda > 0.0) {
         size_t n = (size_t)o->n_types * (size_t)s->n_cores;
@@ -969,6 +976,25 @@ static void fill_result(const SimState *s, double sched_ns, Result *out)
     out->deadline_miss = miss;
 }
 
+/* The core draws idle power whenever it is not computing, waiting for data included. */
+static double idle_energy(const SimState *s, int core, double makespan)
+{
+    if (s->idle_power == NULL) {
+        return (double)NAN;
+    }
+    const double time = makespan - s->cores[core].busy_time;
+    return time > 0.0 ? s->idle_power[core] * time : 0.0; /* never negative */
+}
+
+static double total_idle_energy(const SimState *s, double makespan)
+{
+    double sum = 0.0;
+    for (int j = 0; j < s->n_cores; j++) {
+        sum += idle_energy(s, j, makespan);
+    }
+    return sum;
+}
+
 static void trace_tasks(const SimState *s, double makespan, RunTrace *tr)
 {
     const Dag *d = s->dag;
@@ -1042,7 +1068,9 @@ static void fill_trace(const SimState *s, double makespan, RunTrace *tr)
         o->wait = c->wait_time;
         o->idle = idle > 0.0 ? idle : 0.0; /* rounding can leave a tiny negative rest */
         o->energy = c->energy;
+        o->energy_idle = idle_energy(s, j, makespan);
     }
+    tr->energy_idle = total_idle_energy(s, makespan);
     trace_tasks(s, makespan, tr);
     trace_transfers(s, tr);
 }
@@ -1126,11 +1154,15 @@ int run_with(const Config *cfg, const RunOptions *opts, Result *out, FILE *event
         SCHED_CHECK(heap_len(&s->ready) == 0 && s->n_idle == s->n_cores);
         fill_result(s, sched_ns, out);
         check_timelines(s, out->makespan);
-        if (trace != NULL) {
-            fill_trace(s, out->makespan, trace);
+        if (isinf(total_idle_energy(s, out->makespan))) {
+            rc = SCHED_ERR_VALUE; /* with or without a trace, like any other overflow */
         }
-    } else {
+    }
+    if (rc != SCHED_OK) {
+        memset(out, 0, sizeof *out);
         run_trace_free(trace);
+    } else if (trace != NULL) {
+        fill_trace(s, out->makespan, trace);
     }
     sim_destroy(s);
     return rc;

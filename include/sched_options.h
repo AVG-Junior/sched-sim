@@ -1,8 +1,8 @@
 /*
  * sched_options.h — run_with(): run_traced() plus the options that have no place
  * in Config yet: a systematic error of the estimates (bias), the learned
- * correction of it (EMA), see docs/cost_model.md, and start times that a table
- * run must not undercut.
+ * correction of it (EMA), see docs/cost_model.md, start times that a table run
+ * must not undercut, and the idle power of the cores.
  */
 #ifndef SCHED_OPTIONS_H
 #define SCHED_OPTIONS_H
@@ -33,6 +33,10 @@ typedef struct {
      * time counts as idle, not as waiting for data, and TaskTrace.dispatch is >=
      * not_before. The order on each core stays the table's. */
     const double *not_before;
+    /* [n_cores], power of each core whenever it is not computing, finite and >= 0, in
+     * the unit of energy() per microsecond; NULL = unknown. Only reported, as
+     * energy_idle in the RunTrace: no policy sees it, so it never changes a schedule. */
+    const double *idle_power;
 } RunOptions;
 
 /* opts NULL = no EMA, no bias, i.e. run_traced(). Bad options: SCHED_ERR_ARG. */

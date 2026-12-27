@@ -177,6 +177,8 @@ LFT = [10, 40, 30, 26, 40, 40, None, 60, 68, 80]
 POWER = [3, 1, 1]
 # Binary fractions, so every time is exact. BIAS[type][core].
 BIAS = [[1, 1.25, 1.25], [1.25, 1.25, 2], [2, 1, 0.5]]
+# Runs in csv_idle_energy/ only: power of each core while it is not computing.
+IDLE_POWER = [0.5, 0.25, 0.125]
 
 
 def weighted(beta, gamma, delta, lam=0.0, bias=None):
@@ -241,9 +243,10 @@ HEADERS = {
 }
 
 
-def csv_rows(run_id, policy, variant, rec, plan=None):
+def csv_rows(run_id, policy, variant, rec, plan=None, idle_power=None):
     """Rows of one run; rec None = failed run (deadlock, rc -3), runs row only.
-    Test-double energy = computing time unless rec says otherwise. sched_time_us is wall clock: left empty."""
+    Test-double energy = computing time unless rec says otherwise. sched_time_us is wall clock: left empty.
+    energy_idle is empty without idle_power."""
     t = lambda x: "" if x is None else f"{x:.3f}"
     head = [run_id, "heft10", policy, variant, 1, 0, N_PERF, P - N_PERF, V, len(E)]
     if rec is None:
@@ -252,6 +255,7 @@ def csv_rows(run_id, policy, variant, rec, plan=None):
     joule = lambda r: r.get("energy", r["finish"] - r["start"])
     miss = [None if LFT[i] is None else int(rec[i]["finish"] > LFT[i] + 1e-9 * ms) for i in range(V)]
     out = {"tasks": [], "cores": [], "transfers": []}
+    idle_joule = []
     for i in range(V):
         r = rec[i]
         ps, pf = plan[i] if plan else (None, None)
@@ -269,24 +273,27 @@ def csv_rows(run_id, policy, variant, rec, plan=None):
             idle += r["dispatch"] - last
             last = r["finish"]
         idle += ms - last
+        if idle_power:
+            idle_joule.append(idle_power[p] * (wait + idle))
         out["cores"].append([run_id, p, "P" if p < N_PERF else "E", len(mine), t(busy), t(wait), t(idle),
-                             f"{sum(map(joule, mine)):.9g}", ""])
+                             f"{sum(map(joule, mine)):.9g}", f"{idle_joule[p]:.9g}" if idle_power else ""])
     cross = [(i, j) for (i, j) in E if rec[i]["core"] != rec[j]["core"]]
     for (i, j), c in sorted(E.items()):
         f = rec[i]["finish"]
         out["transfers"].append([run_id, i, j, rec[i]["core"], rec[j]["core"], c, t(f),
                                  t(f + c if (i, j) in cross else f)])
-    out["runs"] = [head + [0, t(ms), f"{sum(map(joule, rec.values())):.9g}", "",
+    out["runs"] = [head + [0, t(ms), f"{sum(map(joule, rec.values())):.9g}",
+                           f"{sum(idle_joule):.9g}" if idle_power else "",
                            len(cross), sum(E[x] for x in cross), sum(m or 0 for m in miss),
                            int(any(miss[i] for i in range(V) if not succ[i])), ""]]
     return out
 
 
-def write_csv(out, runs):
-    os.makedirs(os.path.join(out, "csv"), exist_ok=True)
-    for name, header in HEADERS.items():
-        with open(os.path.join(out, "csv", name + ".csv"), "w", newline="") as f:
-            f.write(header + "\n")
+def write_csv(out, runs, folder="csv", names=tuple(HEADERS)):
+    os.makedirs(os.path.join(out, folder), exist_ok=True)
+    for name in names:
+        with open(os.path.join(out, folder, name + ".csv"), "w", newline="") as f:
+            f.write(HEADERS[name] + "\n")
             for rows in runs:
                 f.writelines(",".join(map(str, row)) + "\n" for row in rows[name])
 
@@ -374,3 +381,9 @@ if __name__ == "__main__":
                     csv_rows("peft-static", "static-peft", "", peft_table, [(ps[i], pf[i]) for i in range(V)]),
                     csv_rows("heft-bad-order", "static-heft", "bad-order", bad),
                     csv_rows("heft-weighted-ema", "weighted", "wait-ema", erec)])
+    # The same schedules as above; an idle power fills energy_idle and changes nothing else.
+    write_csv(out, [csv_rows("heft-eft", "dynamic-eft", "", recs[False], idle_power=IDLE_POWER),
+                    csv_rows("heft-static", "static-heft", "", table, plan, IDLE_POWER),
+                    csv_rows("heft-bad-order", "static-heft", "bad-order", bad),
+                    csv_rows("heft-weighted-ema", "weighted", "wait-ema", erec, idle_power=IDLE_POWER)],
+              "csv_idle_energy", ("runs", "cores"))

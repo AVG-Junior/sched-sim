@@ -307,6 +307,7 @@ static Policy policy(int p)
 /* [type * nc + core]; the last type is used by check_no_foresight() only */
 typedef struct {
     double bias[(N_TYPES + 1) * MAX_CORES];
+    double idle_power[MAX_CORES];
     RunOptions opts;
 } Options;
 
@@ -317,8 +318,11 @@ static void set_options(Options *o, int id, int nc)
     for (int k = 0; k < (N_TYPES + 1) * nc; k++) {
         o->bias[k] = 0.5 * (1 + pick(&r, 4));
     }
-    o->opts =
-        (RunOptions){id % 4 >= 2 ? 0.3 : 0.0, id % 4 % 2 == 1 ? o->bias : NULL, N_TYPES + 1, NULL};
+    for (int j = 0; j < nc; j++) {
+        o->idle_power[j] = 0.1 * pick(&r, 4); /* 0 included */
+    }
+    o->opts = (RunOptions){id % 4 >= 2 ? 0.3 : 0.0, id % 4 % 2 == 1 ? o->bias : NULL, N_TYPES + 1,
+                           NULL, id % 3 != 0 ? o->idle_power : NULL};
 }
 
 static int run_order[1 << 20];       /* tasks in the order they finished */
