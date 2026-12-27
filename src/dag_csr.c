@@ -196,6 +196,36 @@ DagCsr *dag_export_csr(DAG *dag, bool populate_rank_u, double comm_bandwidth, DA
     return csr;
 }
 
+DagCsr *dag_export_csr_for_cores(DAG *dag, int n_p, int n_e, double latency, double bandwidth,
+                                 double graph_deadline, DAGStatus *out_status)
+{
+    if (dag == NULL || n_p < 0 || n_e < 0 || n_p > INT_MAX - n_e || n_p + n_e == 0 ||
+        !isfinite(graph_deadline) || graph_deadline < 0.0) {
+        set_csr_status(out_status, DAG_ERR_INVALID_ARG);
+        return NULL;
+    }
+
+    const int core_counts[2] = {n_p, n_e};
+    DagRankConfig cfg = dag_rank_config_default(bandwidth);
+    cfg.comm_latency = latency;
+    if (dag->num_core_types == 2) {
+        cfg.core_counts = core_counts;
+    } else if (dag->num_core_types != n_p + n_e) {
+        set_csr_status(out_status, DAG_ERR_INVALID_ARG);
+        return NULL;
+    }
+
+    DAGStatus st = dag_compute_rank_u_ex(dag, &cfg);
+    if (st == DAG_OK && graph_deadline > 0.0) {
+        st = dag_assign_deadlines_proportional(dag, graph_deadline);
+    }
+    if (st != DAG_OK) {
+        set_csr_status(out_status, st);
+        return NULL;
+    }
+    return dag_export_csr(dag, true, bandwidth, out_status);
+}
+
 DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status)
 {
     if (csr == NULL || csr->v <= 0 || csr->e < 0 || csr->succ_off == NULL ||

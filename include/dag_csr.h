@@ -52,6 +52,22 @@ DagCsr *dag_export_csr(DAG *dag, bool populate_rank_u, double comm_bandwidth,
                        DAGStatus *out_status);
 
 /**
+ * Export for a run on n_p P-cores and n_e E-cores. Use this for experiments:
+ * dag_export_csr() alone averages the columns equally, which is wrong for 2P + 4E.
+ *
+ * Always recomputes rank_u. With two columns {P, E}, costs are weighted by n_p and n_e.
+ * With any other number of columns, each is one physical core, so there must be exactly
+ * n_p + n_e of them (HEFT paper example: 3). latency and bandwidth must be the values
+ * the simulation uses in comm_time().
+ *
+ * graph_deadline > 0 also assigns proportional task deadlines from the new ranks;
+ * 0 keeps the deadlines already in the DAG. Ranks and deadlines are written to dag too.
+ * Export again when the core counts change. DAG_ERR_INVALID_ARG on a mismatch.
+ */
+DagCsr *dag_export_csr_for_cores(DAG *dag, int n_p, int n_e, double latency, double bandwidth,
+                                 double graph_deadline, DAGStatus *out_status);
+
+/**
  * Reconstruct a linked-list DAG container from a DagCsr view (useful for
  * round-trip inspection or applying DAG algorithms on an external CSR Dag).
  */

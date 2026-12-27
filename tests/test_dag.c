@@ -481,6 +481,58 @@ static int test_rank_zero_byte_edge(void)
     return 0;
 }
 
+/* Two tasks with P = 1, E = 4, joined by 5 bytes; L = 2, 1 byte/us. */
+static int test_export_for_cores(void)
+{
+    const double costs[2] = {1.0, 4.0};
+    DAG *dag = dag_create(2, 2);
+    CHECK(dag != NULL);
+    CHECK(dag_set_task(dag, 0, TASK_GENERIC, 1.0, -1.0, costs) == DAG_OK);
+    CHECK(dag_set_task(dag, 1, TASK_GENERIC, 1.0, -1.0, costs) == DAG_OK);
+    CHECK(dag_add_edge(dag, 0, 1, 5.0) == DAG_OK);
+    CHECK(dag_compute_rank_u(dag, 1.0) == DAG_OK); /* equal weights: must be replaced */
+
+    /* 2P + 4E: mean cost (2 * 1 + 4 * 4) / 6 = 3. */
+    DAGStatus st = DAG_OK;
+    DagCsr *csr = dag_export_csr_for_cores(dag, 2, 4, 2.0, 1.0, 26.0, &st);
+    CHECK(csr != NULL && st == DAG_OK && csr->rank_u != NULL && csr->deadline != NULL);
+    CHECK_NEAR(csr->rank_u[1], 3.0, 1e-9);
+    CHECK_NEAR(csr->rank_u[0], 13.0, 1e-9);  /* 3 + (2 + 5) + 3 */
+    CHECK_NEAR(csr->deadline[0], 6.0, 1e-9); /* 26 * (1 - (13 - 3) / 13) */
+    CHECK_NEAR(csr->deadline[1], 26.0, 1e-9);
+    dag_csr_destroy(csr);
+
+    /* Other core counts give other ranks; deadline 0 keeps the previous ones. */
+    csr = dag_export_csr_for_cores(dag, 1, 0, 2.0, 1.0, 0.0, &st);
+    CHECK(csr != NULL && csr->rank_u != NULL && csr->deadline != NULL);
+    CHECK_NEAR(csr->rank_u[0], 9.0, 1e-9); /* 1 + 7 + 1 */
+    CHECK_NEAR(csr->deadline[0], 6.0, 1e-9);
+    dag_csr_destroy(csr);
+
+    CHECK(dag_export_csr_for_cores(dag, 0, 0, 0.0, 1.0, 0.0, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
+    CHECK(dag_export_csr_for_cores(dag, -1, 4, 0.0, 1.0, 0.0, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
+    CHECK(dag_export_csr_for_cores(dag, 2, 4, 0.0, 1.0, -5.0, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
+    CHECK(dag_export_csr_for_cores(dag, 2, 4, 0.0, 0.0, 0.0, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
+    dag_destroy(dag);
+
+    /* HEFT paper example: three columns are three cores, equally weighted. */
+    dag = dag_gen_heft_example(&st);
+    CHECK(dag != NULL);
+    csr = dag_export_csr_for_cores(dag, 1, 2, 0.0, 1.0, 0.0, &st);
+    CHECK(csr != NULL && csr->rank_u != NULL);
+    CHECK_NEAR(csr->rank_u[0], 108.0, 1e-6);
+    CHECK_NEAR(csr->rank_u[2], 80.0, 1e-9);
+    dag_csr_destroy(csr);
+    CHECK(dag_export_csr_for_cores(dag, 2, 4, 0.0, 1.0, 0.0, &st) == NULL); /* 3 columns, 6 cores */
+    CHECK(st == DAG_ERR_INVALID_ARG);
+    dag_destroy(dag);
+    return 0;
+}
+
 /* Main experiment: E is never faster than P, and the mean E/P ratio is the one requested. */
 static int test_main_experiment_costs(void)
 {
@@ -849,6 +901,7 @@ int main(void)
     run_test("test_save_load_exact", test_save_load_exact);
     run_test("test_rank_cleared_on_change", test_rank_cleared_on_change);
     run_test("test_rank_zero_byte_edge", test_rank_zero_byte_edge);
+    run_test("test_export_for_cores", test_export_for_cores);
     run_test("test_main_experiment_costs", test_main_experiment_costs);
     run_test("test_random_determinism_and_virtual", test_random_determinism_and_virtual);
     run_test("test_gaussian_and_fft", test_gaussian_and_fft);
