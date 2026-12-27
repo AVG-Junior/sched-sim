@@ -19,13 +19,6 @@ static int failures;
         }                                                                                          \
     } while (0)
 
-/* Every task takes 10 us on the P-core and 20 us on the E-core. */
-double est_time(int task, int core)
-{
-    (void)task;
-    return core == 0 ? 10.0 : 20.0;
-}
-
 static int near(double a, double b)
 {
     return fabs(a - b) <= 1e-12 * (1.0 + fabs(b));
@@ -47,6 +40,31 @@ static void test_formulas(void)
     CHECK(near(idle_energy(0, 100, 60), 20));
     CHECK(near(idle_energy(1, 100, 60), 10));
     CHECK(near(idle_energy(0, 1, 1 + 1e-15), 0));
+}
+
+static void test_times(void)
+{
+    CHECK(isnan(est_time(0, 0))); /* no table yet */
+    static const double by_type[2 * 2] = {10, 20, 30, 45};
+    ModelParams m = params;
+    m.n_p = 2;
+    CHECK(sched_model_set(&m) == SCHED_OK);
+    CHECK(sched_model_set_times(by_type, 2, 2, 6) == SCHED_OK); /* 2P + 4E */
+    CHECK(near(est_time(0, 0), 10) && near(est_time(0, 1), 10));
+    CHECK(near(est_time(0, 2), 20) && near(est_time(0, 5), 20));
+    CHECK(near(est_time(1, 1), 30) && near(est_time(1, 2), 45));
+    CHECK(isnan(est_time(2, 0)) && isnan(est_time(-1, 0)));
+    CHECK(isnan(est_time(0, 6)) && isnan(est_time(0, -1)));
+
+    static const double by_core[2 * 3] = {14, 16, 9, 13, 19, 18};
+    CHECK(sched_model_set_times(by_core, 2, 3, 3) == SCHED_OK);
+    CHECK(near(est_time(0, 2), 9) && near(est_time(1, 1), 19)); /* n_p plays no part */
+
+    CHECK(sched_model_set_times(by_core, 2, 3, 6) == SCHED_ERR_ARG);
+    CHECK(sched_model_set_times(NULL, 2, 3, 3) == SCHED_ERR_ARG);
+    CHECK(sched_model_set_times(by_core, 0, 3, 3) == SCHED_ERR_ARG);
+    CHECK(sched_model_set_times(by_core, 2, 0, 0) == SCHED_ERR_ARG);
+    CHECK(near(est_time(0, 2), 9)); /* the old table stays */
 }
 
 static void test_bad_params_keep_the_old_model(void)
@@ -124,7 +142,9 @@ static void test_through_the_engine(void)
     const Config cfg = {&d, 1, 1, 1, 0.0, NULL, &table};
     Result r;
     RunTrace tr;
+    static const double cost_table[2 * 2] = {10, 20, 10, 20};
     CHECK(sched_model_set(&params) == SCHED_OK);
+    CHECK(sched_model_set_times(cost_table, 2, 2, 2) == SCHED_OK);
     int rc = run_with(&cfg, NULL, &r, NULL, &tr);
     CHECK(rc == SCHED_OK);
     if (rc != SCHED_OK) {
@@ -140,6 +160,7 @@ static void test_through_the_engine(void)
 int main(void)
 {
     test_formulas();
+    test_times();
     test_bad_params_keep_the_old_model();
     test_bias();
     test_through_the_engine();

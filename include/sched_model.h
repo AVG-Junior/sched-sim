@@ -1,7 +1,7 @@
 /*
- * sched_model.h — module B: communication, energy and bias model. Implements
- * comm_time() and energy() of scheduler.h; est_time() still comes from the
- * workload. Link `sched_b`. Formulas and open values: docs/cost_model.md.
+ * sched_model.h — module B: time, communication, energy and bias model.
+ * Implements est_time(), comm_time() and energy() of scheduler.h. Link
+ * `sched_b`. Formulas and open values: docs/cost_model.md.
  * Units: microseconds, bytes, watts; energies are therefore in microjoules.
  */
 #ifndef SCHED_MODEL_H
@@ -32,6 +32,14 @@ ModelParams sched_model_default(int n_p);
  * one. SCHED_ERR_ARG for negative or non-finite values; the old model then stays.
  * Without a call, sched_model_default(0) applies: every core is an E-core. */
 int sched_model_set(const ModelParams *m);
+
+/* Execution times for est_time(): module A's DagCsr.exec_cost, [v * n_types],
+ * row = task, in us. With 2 columns they are core types (0 = P, 1 = E, split at
+ * ModelParams.n_p); otherwise there is one column per core and n_types must equal
+ * n_cores. Not copied: keep it alive until the run ends. SCHED_ERR_ARG on bad
+ * arguments; the old table then stays. Without a table est_time() is NaN, which
+ * the engine rejects. */
+int sched_model_set_times(const double *exec_cost, int v, int n_types, int n_cores);
 
 /* Idle energy of one core: idle power * (makespan - busy). `busy` is computing
  * time only (CoreTrace.busy). Report it next to energy(), do not mix the two. */

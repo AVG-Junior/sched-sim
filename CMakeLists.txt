@@ -50,12 +50,12 @@ target_include_directories(schedsim PRIVATE src)
 target_compile_definitions(schedsim PRIVATE _POSIX_C_SOURCE=200809L) # clock_gettime under strict -std=c11
 target_link_libraries(schedsim PRIVATE sched_flags PUBLIC m) # m: exp/log in src/noise.c
 
-# Module B: comm_time, energy, idle energy, bias tables. est_time comes from the workload.
+# Module B: est_time, comm_time, energy, idle energy, bias tables.
 add_library(sched_b STATIC src/model.c)
 target_include_directories(sched_b PRIVATE src)
 target_link_libraries(sched_b PUBLIC schedsim PRIVATE sched_flags)
 
-# Placeholder that also has an est_time, for programs without a workload.
+# Constant times, for programs without a workload.
 add_library(sched_b_stub STATIC stubs/b_stub.c)
 target_link_libraries(sched_b_stub PUBLIC schedsim PRIVATE sched_flags)
 

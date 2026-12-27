@@ -33,12 +33,13 @@ r ← r ＋ λ ·（運算時間 / est_time − r）
 
 `run_with()` 的 `RunOptions` 設定 λ 與 bias 表，適用於任何 policy。`run()`、`run_traced()` 等於沒有 bias、沒有 EMA。
 
-## 通訊、能耗與 bias（`include/sched_model.h`）
+## 時間、通訊、能耗與 bias（`include/sched_model.h`）
 
-B 的實作在 `src/model.c`，連結 `sched_b`。執行前用 `sched_model_set()` 設定參數。`est_time()` 仍由 workload 提供，等 A1c 定案。
+B 的實作在 `src/model.c`，連結 `sched_b`。執行前用 `sched_model_set()` 設定參數、`sched_model_set_times()` 傳入 A 的 `DagCsr.exec_cost`（保留到 run 結束）。
 
 | 函式 | 定義 |
 |---|---|
+| `est_time()` | 直接查 `exec_cost`，不乘 CPI：P／E 差異已在 A 的 `speed_ratio` 內。兩欄是核心類型（0 = P，1 = E）；其他欄數為每顆核心一欄，須等於核心數 |
 | `comm_time()` | L ＋ bytes / bw；同核心或 0 bytes 為 0 |
 | `energy()` | 運算功率 × 運算時間 |
 | `idle_energy()` | 閒置功率 ×（makespan − 該核心運算時間），等資料也算閒置 |

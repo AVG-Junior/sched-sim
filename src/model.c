@@ -1,4 +1,4 @@
-/* model.c — communication, energy and bias model (module B, see sched_model.h). */
+/* model.c — time, communication, energy and bias model (module B, see sched_model.h). */
 #include "sched_model.h"
 
 #include "noise.h"
@@ -34,6 +34,36 @@ int sched_model_set(const ModelParams *m)
     }
     model = *m;
     return SCHED_OK;
+}
+
+static struct {
+    const double *cost; /* [v * n_types], owned by the caller */
+    int v, n_types, n_cores;
+} times;
+
+int sched_model_set_times(const double *exec_cost, int v, int n_types, int n_cores)
+{
+    if (exec_cost == NULL || v <= 0 || n_types <= 0 || n_cores <= 0 ||
+        (n_types != 2 && n_types != n_cores)) {
+        return SCHED_ERR_ARG;
+    }
+    times.cost = exec_cost;
+    times.v = v;
+    times.n_types = n_types;
+    times.n_cores = n_cores;
+    return SCHED_OK;
+}
+
+double est_time(int task, int core)
+{
+    if (task < 0 || task >= times.v || core < 0 || core >= times.n_cores) {
+        return (double)NAN;
+    }
+    int type = core;
+    if (times.n_types == 2) {
+        type = core < model.n_p ? 0 : 1;
+    }
+    return times.cost[(size_t)task * (size_t)times.n_types + (size_t)type];
 }
 
 static CorePower power_of(int core)
