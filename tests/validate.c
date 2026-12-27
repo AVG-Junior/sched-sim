@@ -54,6 +54,13 @@ static int slot(const Ctx *c, int task, int core)
     return type * c->nc + core;
 }
 
+/* EMA: one ratio per task type for the P-cores, one for the E-cores. */
+static int ema_slot(const Ctx *c, int task, int core)
+{
+    const int type = c->d->task_type != NULL ? c->d->task_type[task] : 0;
+    return 2 * type + (core >= c->cfg->n_p);
+}
+
 static double bias_of(const Ctx *c, int task, int core)
 {
     return c->opts != NULL && c->opts->bias != NULL ? c->opts->bias[slot(c, task, core)] : 1.0;
@@ -255,7 +262,7 @@ static void check_ema(Ctx *c)
 {
     const TaskTrace *t = c->tr->tasks;
     const double lambda = c->opts != NULL ? c->opts->ema_lambda : 0.0;
-    const int n = (c->opts != NULL && c->opts->n_types > 0 ? c->opts->n_types : 1) * c->nc;
+    const int n = (c->opts != NULL && c->opts->n_types > 0 ? c->opts->n_types : 1) * 2;
     double *ratio = malloc((size_t)n * sizeof *ratio);
     int *fin = malloc((size_t)c->d->v * sizeof *fin);
     expect(c, ratio != NULL && fin != NULL, "out of memory in the validator", 0);
@@ -271,11 +278,11 @@ static void check_ema(Ctx *c)
             for (; f < c->d->v && !(t[i].dispatch < t[fin[f]].finish); f++) {
                 const int x = fin[f];
                 if (lambda > 0.0 && t[x].est > 0.0) {
-                    double *r = &ratio[slot(c, x, t[x].core)];
+                    double *r = &ratio[ema_slot(c, x, t[x].core)];
                     *r += lambda * (actual(c, x, t[x].core) / t[x].est - *r);
                 }
             }
-            const double r = lambda > 0.0 ? ratio[slot(c, i, t[i].core)] : 1.0;
+            const double r = lambda > 0.0 ? ratio[ema_slot(c, i, t[i].core)] : 1.0;
             expect(c, fabs(t[i].est_ema - t[i].est * r) <= 1e-12 * t[i].est_ema,
                    "estimate at dispatch", i);
         }

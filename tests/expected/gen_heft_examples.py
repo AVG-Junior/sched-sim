@@ -185,14 +185,15 @@ def weighted(beta, gamma, delta, lam=0.0, bias=None):
     w_mean = sum(map(sum, W)) / (V * P)
     e_mean = sum(POWER[p] * W[i][p] for i in range(V) for p in range(P)) / (V * P)
     d_mean = sum(E.values()) / V
-    ratio = {(k, p): 1.0 for k in set(TYPE) for p in range(P)}
+    kind = lambda p: p >= N_PERF     # EMA: all P-cores share a ratio, and all E-cores
+    ratio = {(k, e): 1.0 for k in set(TYPE) for e in (False, True)}
     rec, running, log = {}, {}, []   # running: core -> (task, estimated finish)
     t_ready = {i: 0.0 for i in range(V) if not pred[i]}
     now = 0.0
 
     def option(i, p):
         dat = max([rec[q]["finish"] + (E[(q, i)] if rec[q]["core"] != p else 0) for q in pred[i]], default=0)
-        est = W[i][p] * ratio[TYPE[i], p]
+        est = W[i][p] * ratio[TYPE[i], kind(p)]
         eft = max(now, dat, running[p][1] if p in running else 0) + est
         moved = sum(E[(q, i)] for q in pred[i] if rec[q]["core"] != p)
         late = 0 if LFT[i] is None else max(0, eft - LFT[i])
@@ -223,7 +224,7 @@ def weighted(beta, gamma, delta, lam=0.0, bias=None):
             del running[p]
             log.append(f"t={now:.3f} FINISH task={i} core={p}")
             observed = (rec[i]["finish"] - rec[i]["start"]) / W[i][p]
-            ratio[TYPE[i], p] = (1 - lam) * ratio[TYPE[i], p] + lam * observed
+            ratio[TYPE[i], kind(p)] = (1 - lam) * ratio[TYPE[i], kind(p)] + lam * observed
             for j in succ[i]:
                 if all(q in rec and rec[q]["finish"] <= now for q in pred[j]):
                     t_ready.setdefault(j, now)
