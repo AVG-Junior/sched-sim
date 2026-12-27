@@ -2,7 +2,8 @@
  * sched_model.h — module B: time, communication, energy and bias model.
  * Implements est_time(), comm_time() and energy() of scheduler.h. Link
  * `sched_b`. Formulas and open values: docs/cost_model.md.
- * Units: microseconds, bytes, watts; energies are therefore in microjoules.
+ * Units: microseconds and bytes. Energy is power * microseconds; the default
+ * powers are relative, so only ratios of energies mean anything with them.
  */
 #ifndef SCHED_MODEL_H
 #define SCHED_MODEL_H
@@ -14,8 +15,8 @@ extern "C" {
 #endif
 
 typedef struct {
-    double active; /* W while computing */
-    double idle;   /* W otherwise, waiting for data included */
+    double active; /* while computing */
+    double idle;   /* otherwise, waiting for data included */
 } CorePower;
 
 typedef struct {
@@ -25,7 +26,7 @@ typedef struct {
     CorePower p, e;
 } ModelParams;
 
-/* L = 0, 1 byte/us, and PLACEHOLDER powers until the team decides B5. */
+/* L = 0, 1 byte/us, and the relative powers of ARM Juno r2 (docs/cost_model.md). */
 ModelParams sched_model_default(int n_p);
 
 /* Sets the model used by the functions below; call it before a run, never during

@@ -6,10 +6,11 @@
 #include <math.h>
 #include <stddef.h>
 
-/* Placeholder powers: only the P : E ratio of 3 comes from the pilot runs. */
+/* Powers: ARM Juno r2, A72 and A53 core costs at the highest frequency and in the
+ * shallowest idle state, from juno-sched-energy.dtsi of the Android 4.14 kernel. */
 #define DEFAULT_MODEL(np)                                                                          \
     {                                                                                              \
-        .n_p = (np), .latency = 0.0, .bandwidth = 1.0, .p = {3.0, 0.3}, .e = { 1.0, 0.1 }          \
+        .n_p = (np), .latency = 0.0, .bandwidth = 1.0, .p = {526.0, 48.0}, .e = { 117.0, 33.0 }    \
     }
 
 static ModelParams model = DEFAULT_MODEL(0);
