@@ -1,2 +1,2 @@
-# The simulator and reference generator compare these artifacts byte for byte.
-/tests/expected/** text eol=lf
+# Tests compare expected files byte for byte; keep LF on Windows too.
+* text=auto eol=lf

@@ -21,6 +21,18 @@ target_link_libraries(test_noise PRIVATE schedsim sched_flags)
 add_test(NAME noise COMMAND test_noise)
 set_tests_properties(noise PROPERTIES LABELS "unit")
 
+add_executable(test_dag test_dag.c)
+target_link_libraries(test_dag PRIVATE dag sched_flags)
+target_compile_definitions(test_dag PRIVATE DAG_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
+add_test(NAME dag_module COMMAND test_dag)
+set_tests_properties(dag_module PROPERTIES LABELS "unit")
+
+add_executable(test_dag_sched_bridge test_dag_sched_bridge.c)
+target_link_libraries(test_dag_sched_bridge PRIVATE dag schedsim sched_flags)
+target_compile_definitions(test_dag_sched_bridge PRIVATE DAG_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
+add_test(NAME dag_sched_bridge COMMAND test_dag_sched_bridge)
+set_tests_properties(dag_sched_bridge PROPERTIES LABELS "integration")
+
 add_library(heft_fixture STATIC heft_fixture.c)
 target_link_libraries(heft_fixture PUBLIC schedsim PRIVATE sched_flags)
 
