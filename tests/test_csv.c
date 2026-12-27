@@ -7,6 +7,7 @@
 #include "heft_fixture.h"
 #include "sched_cost.h"
 #include "sched_csv.h"
+#include "sched_heft.h"
 #include "sched_options.h"
 #include "sched_policies.h"
 
@@ -85,13 +86,28 @@ static int append(const CsvFiles *c, const CsvRunInfo *info, const Config *cfg,
     return rc;
 }
 
+static void append_static(const CsvFiles *c, Config cfg, const char *run_id, const char *policy,
+                          int (*build)(const Dag *, int, StaticPlan *))
+{
+    StaticPlan plan;
+    int rc = build(cfg.dag, cfg.n_p + cfg.n_e, &plan);
+    CHECK(rc == SCHED_OK);
+    if (rc != SCHED_OK) {
+        return;
+    }
+    cfg.policy = NULL;
+    cfg.table = &plan.table;
+    const CsvRunInfo info = {run_id, "heft10",           policy,
+                             NULL,   plan.planned_start, plan.planned_finish};
+    CHECK(append(c, &info, &cfg, NULL, 0) == SCHED_OK);
+    sched_static_free(&plan);
+}
+
 static void test_golden(void)
 {
     static const char *const path[NF] = {
         SCHED_EXPECTED_DIR "/csv/runs.csv", SCHED_EXPECTED_DIR "/csv/tasks.csv",
         SCHED_EXPECTED_DIR "/csv/cores.csv", SCHED_EXPECTED_DIR "/csv/transfers.csv"};
-    static const double plan_start[HEFT_NT] = {0, 27, 9, 18, 28, 26, 38, 57, 56, 73};
-    static const double plan_finish[HEFT_NT] = {9, 40, 28, 26, 38, 42, 49, 62, 68, 80};
     static char got[CAP];
     static char want[CAP];
     Dag d = heft_make_dag(1);
@@ -111,10 +127,9 @@ static void test_golden(void)
         cfg.policy = &sched_policy_eft_wait;
         info.run_id = "heft-eft-wait";
         CHECK(append(&c, &info, &cfg, NULL, 0) == SCHED_OK);
+        append_static(&c, cfg, "heft-static", "static-heft", sched_heft_build);
+        append_static(&c, cfg, "peft-static", "static-peft", sched_peft_build);
         cfg.policy = NULL;
-        cfg.table = &t;
-        CsvRunInfo st = {"heft-static", "heft10", "static-heft", NULL, plan_start, plan_finish};
-        CHECK(append(&c, &st, &cfg, NULL, 0) == SCHED_OK);
         cfg.table = &bad;
         CsvRunInfo fail = {"heft-bad-order", "heft10", "static-heft", "bad-order", NULL, NULL};
         CHECK(append(&c, &fail, &cfg, NULL, 0) == SCHED_ERR_DEADLOCK);

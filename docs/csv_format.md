@@ -2,7 +2,7 @@
 
 C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`。
 
-> **狀態：提案，待 D 確認。** 只有 tasks.csv 的時間欄名（ready…lft）取自 12/15 工作包，其餘欄位由 C 提出。見文末清單。
+> D 的批次分析與 GUI 已採用此格式。tasks.csv 的時間欄名（ready…lft）取自 12/15 工作包，其餘為 repo 的介面約定。
 
 ## 共通規則
 
@@ -107,9 +107,10 @@ run_trace_free(&tr);
 
 參數掃描的設定值（k、CCR、成本權重等）請另存一份以 `run_id` 為鍵的檔案，不要加進 runs.csv，否則每多一個參數就要改格式。
 
-## 待 D 確認
+## D 端採用的約定
 
-1. 欄名與欄位是否符合「決策整合（12/15）」。
-2. `dag_deadline_miss` 的定義：任一出口任務超過自己的 lft。
-3. `policy`／`variant` 的命名方式（建議見 `docs/cost_model.md`），是否足以區分 HEFT、PEFT 與插入版本。
-4. 參數掃描設定另存一份檔案是否可行。
+- 沿用四表表頭與 run_id。dag_deadline_miss 沿用引擎的出口任務定義；任務逾期率用 task_deadline_miss 和有效 lft 筆數。
+- 插入式靜態基準分別命名為 `static-heft` 與 `static-peft`。weighted 的核心選擇模式以 variant 的 `idle` 或 `wait` 區分。
+- 批次工具另寫 `settings.csv` 保存 case_id、offline_plan_us 與 β、γ、δ。分析與 GUI 也支援只有引擎四表的舊資料。
+
+實驗指令與各時間欄位的計算方式見[批次實驗說明](experiments.md)。與團隊 12/15 工作包的完整交付清單仍以原文為準。

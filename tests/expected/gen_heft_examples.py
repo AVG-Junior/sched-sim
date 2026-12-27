@@ -4,6 +4,7 @@
 Usage: gen_heft_examples.py [outdir]
   - recomputes the HEFT table (insertion-based), checks makespan == 80 and writes
     it to heft_example.txt (1-based ids, as in the paper)
+  - computes PEFT on the same DAG and writes peft_example.txt
   - simulates dynamic EFT (rank_u priority, ties -> smaller id) and writes, in
     the engine's event-log format (0-based ids):
       eft_example.log       idle cores only
@@ -11,8 +12,8 @@ Usage: gen_heft_examples.py [outdir]
   - simulates the weighted-cost policy (docs/cost_model.md), waiting allowed:
       weighted_example.log      beta, gamma, delta > 0
       weighted_ema_example.log  the same kind of run with bias and EMA
-  - writes csv/{runs,tasks,cores,transfers}.csv for the two EFT runs, the HEFT table
-    executed eagerly, one failing run and the weighted EMA run (docs/csv_format.md);
+  - writes csv/{runs,tasks,cores,transfers}.csv for the two EFT runs, the HEFT and
+    PEFT tables executed eagerly, one failing run and the weighted EMA run (docs/csv_format.md);
     also the sample data for the GUI and the analysis scripts
   Semantics match the engine: all events at one timestamp are handled before
   the single decision that follows (G4); deferred tasks go back afterwards.
@@ -41,11 +42,12 @@ for i in range(V):
 prio = {i: round(rank[i], 9) for i in range(V)}
 
 
-def heft():
-    order = sorted(range(V), key=lambda i: (-prio[i], i))
+def insertion_plan(priority, oct_cost=None):
     slots = [[] for _ in range(P)]
     aft, ast, core = {}, {}, {}
-    for i in order:
+    while len(aft) < V:
+        i = min((i for i in range(V) if i not in aft and all(j in aft for j in pred[i])),
+                key=lambda i: (-priority[i], i))
         best = None
         for p in range(P):
             dat = max([aft[q] + (E[(q, i)] if core[q] != p else 0) for q in pred[i]], default=0)
@@ -54,11 +56,23 @@ def heft():
                 if t + W[i][p] <= s:
                     break
                 t = max(t, f)
-            if best is None or t + W[i][p] < best[0]:
-                best = (t + W[i][p], t, p)
-        eft, t, p = best
+            finish = t + W[i][p]
+            score = finish + (oct_cost[i][p] if oct_cost is not None else 0)
+            if best is None or score < best[0]:
+                best = (score, finish, t, p)
+        _, eft, t, p = best
         slots[p].append((t, eft)); ast[i], aft[i], core[i] = t, eft, p
     return ast, aft, core
+
+
+def peft():
+    # The fixture's task ids are topological, and all cross-core links cost E[i, j].
+    oct_cost = [[0] * P for _ in range(V)]
+    for i in reversed(range(V)):
+        for p in range(P):
+            oct_cost[i][p] = max((min(oct_cost[j][q] + W[j][q] + (E[i, j] if q != p else 0)
+                                      for q in range(P)) for j in succ[i]), default=0)
+    return insertion_plan([sum(row) for row in oct_cost], oct_cost)
 
 
 def dynamic_eft(wait=False):
@@ -285,11 +299,20 @@ def heft_table(ast, aft, core):
 
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
-    ast, aft, core = heft()
+    ast, aft, core = insertion_plan(prio)
     assert max(aft.values()) == 80, "HEFT makespan must be 80"
     with open(os.path.join(out, "heft_example.txt"), "w") as f:
         f.write(heft_table(ast, aft, core))
     print("HEFT table:", ", ".join(f"n{i+1}:P{core[i]+1}[{ast[i]},{aft[i]}]" for i in range(V)))
+    ps, pf, pc = peft()
+    assert max(pf.values()) == 85, "PEFT makespan must be 85 on this DAG"
+    with open(os.path.join(out, "peft_example.txt"), "w", newline="") as f:
+        f.write("# Insertion-based PEFT on the HEFT paper DAG, sigma = 0.\n")
+        f.write("# Columns: task(1-based)  processor(1-based)  AST  AFT\n")
+        for i in range(V):
+            f.write(f"n{i+1}  P{pc[i]+1}  {ps[i]}  {pf[i]}\n")
+        f.write(f"makespan {max(pf.values())}\n")
+    print("PEFT table:", ", ".join(f"n{i+1}:P{pc[i]+1}[{ps[i]},{pf[i]}]" for i in range(V)))
     recs = {}
     for name, wait in (("eft_example.log", False), ("eft_wait_example.log", True)):
         log, ms, recs[wait] = dynamic_eft(wait)
@@ -309,8 +332,12 @@ if __name__ == "__main__":
     bad = run_table(order[:2] + [[2, 0, 4, 6]])  # n3 listed before its predecessor n1
     assert bad is None
     plan = [(ast[i], aft[i]) for i in range(V)]
+    peft_order = [sorted((i for i in range(V) if pc[i] == p), key=lambda i: ps[i]) for p in range(P)]
+    peft_table = run_table(peft_order)
+    assert all((peft_table[i]["start"], peft_table[i]["finish"]) == (ps[i], pf[i]) for i in range(V))
     write_csv(out, [csv_rows("heft-eft", "dynamic-eft", "", recs[False]),
                     csv_rows("heft-eft-wait", "dynamic-eft-wait", "", recs[True]),
                     csv_rows("heft-static", "static-heft", "", table, plan),
+                    csv_rows("peft-static", "static-peft", "", peft_table, [(ps[i], pf[i]) for i in range(V)]),
                     csv_rows("heft-bad-order", "static-heft", "bad-order", bad),
                     csv_rows("heft-weighted-ema", "weighted", "wait-ema", erec)])
