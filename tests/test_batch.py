@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds,
                 "--deadline-k", 2, "--sigmas", 0, "--no-viewer"]
         if model == "module-b":
-            args.extend(["--power", 526, 48, 117, 33])
+            args.extend(["--power", 10, 2, 7, 3])
         run(*args)
         trials = {r["run_id"]: r for r in read(trial_dir / "runs.csv")}
         meta = {r["run_id"]: r for r in read(trial_dir / "settings.csv")}
@@ -193,7 +193,19 @@ with tempfile.TemporaryDirectory() as tmp:
             ("two-types", "11"), ("other", "12")}
         if model == "module-b":
             assert all(tuple(float(m[k]) for k in ("p_active", "p_idle", "e_active", "e_idle"))
-                       == (526, 48, 117, 33) for m in meta.values())
+                       == (10, 2, 7, 3) for m in meta.values())
+            for task in read(trial_dir / "tasks.csv"):
+                power = 10 if int(task["core"]) < 2 else 7
+                assert math.isclose(float(task["energy"]),
+                                    power * (float(task["finish"]) - float(task["start"])),
+                                    abs_tol=0.01)
+            if "--expect-idle-power" in sys.argv:
+                for core in read(trial_dir / "cores.csv"):
+                    trial = trials[core["run_id"]]
+                    power = 2 if int(core["core"]) < 2 else 3
+                    assert abs(float(core["energy_idle"]) -
+                               power * (float(trial["makespan"]) - float(core["busy"]))) < 0.01
+        assert all(float(m["deadline_k"]) == 2 for m in meta.values())
         deadlines = {}
         for task in read(trial_dir / "tasks.csv"):
             trial = trials[task["run_id"]]
@@ -205,6 +217,41 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len({next(iter(values)) for values in deadlines.values()}) == 2
         aggregate = read(trial_dir / "summary_across_dags.csv")
         assert aggregate and all(row["graphs"] == "2" for row in aggregate)
+        assert all(float(row["deadline_k"]) == 2 for row in aggregate)
+
+        other_trial = root / "other-settings"
+        other_args = ["batch.py", "--build", BUILD, "--dag", graph, second, "--out", other_trial,
+                      "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds,
+                      "--deadline-k", 3, "--sigmas", 0, "--no-viewer"]
+        if model == "module-b":
+            other_args.extend(["--power", 11, 4, 8, 5])
+        run(*other_args)
+        inputs = [trial_dir, other_trial]
+        if model == "module-b":
+            power_trial = root / "other-power"
+            run("batch.py", "--build", BUILD, "--dag", graph, second, "--out", power_trial,
+                "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds, "--deadline-k", 2,
+                "--sigmas", 0, "--no-viewer", "--power", 11, 4, 8, 5)
+            inputs.append(power_trial)
+        combined = root / "combined"
+        combined.mkdir()
+        for filename in ("runs.csv", "tasks.csv", "cores.csv", "transfers.csv", "settings.csv"):
+            rows = [row for source in inputs for row in read(source / filename)]
+            with (trial_dir / filename).open(encoding="utf-8", newline="") as file:
+                fields = csv.DictReader(file).fieldnames
+            with (combined / filename).open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+        combined_report = root / "combined-report"
+        run("analyze.py", combined, "--out", combined_report)
+        results = [r for r in read(combined_report / "summary_across_dags.csv")
+                   if r["policy"] == "dynamic-eft"]
+        assert len(results) == (3 if model == "module-b" else 2)
+        assert {float(r["deadline_k"]) for r in results} == {2, 3}
+        if model == "module-b":
+            assert {(float(r["deadline_k"]), float(r["p_active"]), float(r["e_active"]))
+                    for r in results} == {(2, 10, 7), (2, 11, 8), (3, 11, 8)}
 
         no_e = root / "missing-e"
         run("batch.py", "--build", BUILD, "--dag", graph, "--out", no_e,

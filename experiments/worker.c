@@ -43,6 +43,7 @@ typedef struct {
     RunOptions options;
     double bias_amplitude;
     double p_active, p_idle, e_active, e_idle;
+    double deadline_k, graph_deadline;
 } ExperimentOptions;
 
 static double edf_priority(const SimState *state, int task, void *ctx)
@@ -165,10 +166,11 @@ static int write_run(FILE **streams, const CsvFiles *files, Config cfg, const St
         (rc == SCHED_OK && isfinite(offline) && fprintf(meta, "%.9f", offline) < 0)) {
         io = SCHED_ERR_IO;
     }
-    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s,%.17g,%.17g,%.17g,%.17g\n", weights->beta,
-                weights->gamma, weights->delta, options.ema_lambda, experiment->bias_amplitude,
-                model_name, experiment->p_active, experiment->p_idle, experiment->e_active,
-                experiment->e_idle) < 0) {
+    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n",
+                weights->beta, weights->gamma, weights->delta, options.ema_lambda,
+                experiment->bias_amplitude, model_name, experiment->p_active, experiment->p_idle,
+                experiment->e_active, experiment->e_idle, experiment->deadline_k,
+                experiment->graph_deadline) < 0) {
         io = SCHED_ERR_IO;
     }
     run_trace_free(&trace);
@@ -247,7 +249,7 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
                 (position == 0 &&
                  (csv_write_headers(&files) != SCHED_OK ||
                   fputs("run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude,"
-                        "model,p_active,p_idle,e_active,e_idle\n",
+                        "model,p_active,p_idle,e_active,e_idle,deadline_k,graph_deadline\n",
                         streams[SETTINGS]) == EOF))) {
                 rc = -1;
             }
@@ -372,6 +374,8 @@ int main(int argc, char **argv)
         return 2;
     }
     int e_cores = n_e < 0 ? cores - (int)n_p : (int)n_e;
+    experiment.deadline_k = params.deadline_k;
+    experiment.graph_deadline = params.graph_deadline;
 #ifdef SCHED_EXPERIMENT_USE_B
     ModelParams power = sched_model_default((int)n_p);
     experiment.p_active = params.custom_power ? params.p_active : power.p.active;

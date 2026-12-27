@@ -14,7 +14,9 @@ from pathlib import Path
 GUI = Path(__file__).resolve().parents[1] / "gui"
 VIEWER_MAX_BYTES = 32 * 1024 * 1024
 TABLES = ("runs", "tasks", "cores", "transfers")
-CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta", "bias_amplitude", "ema_lambda")
+CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta", "bias_amplitude",
+              "model", "p_active", "p_idle", "e_active", "e_idle", "deadline_k", "graph_deadline",
+              "ema_lambda")
 GROUP = (*CONDITIONS, "policy", "variant")
 
 
@@ -139,7 +141,8 @@ def report(source, output, viewer=True):
     ema_controls = defaultdict(list)
     for rid, run in runs.items():
         meta = settings.get(rid, {})
-        fields = ("beta", "gamma", "delta", "bias_amplitude", "ema_lambda", "case_id")
+        fields = ("beta", "gamma", "delta", "bias_amplitude", "model", "p_active", "p_idle",
+                  "e_active", "e_idle", "deadline_k", "graph_deadline", "ema_lambda", "case_id")
         run.update({k: meta.get(k, "") for k in fields})
         group = tuple(run[k] for k in GROUP)
         # Older four-file datasets lack case_id. Only use an unambiguous baseline.
