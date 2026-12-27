@@ -45,11 +45,13 @@ int sched_model_set_times(const double *exec_cost, int v, int n_types, int n_cor
  * time only (CoreTrace.busy). Report it next to energy(), do not mix the two. */
 double idle_energy(int core, double makespan, double busy);
 
-/* Fills bias[n_types * n_cores] for RunOptions.bias, each entry uniform in
- * 1 +- amp, 0 <= amp < 1 (amp = 0 gives exactly 1). One table per seed, shared by
- * all policies. The stream differs from the noise of the same seed, and the same
- * seed gives the same pattern at every amp. SCHED_ERR_ARG on bad arguments. */
-int bias_build(uint64_t seed, double amp, int n_types, int n_cores, double *bias);
+/* Fills bias[n_types * n_cores] for RunOptions.bias. Each (task type, P or E) pair
+ * draws one value, uniform in 1 +- amp, 0 <= amp < 1 (amp = 0 gives exactly 1);
+ * cores 0..n_p-1 share the P value, the others the E value. One table per seed,
+ * shared by all policies. The stream differs from the noise of the same seed. The
+ * same seed gives the same pattern at every amp and the same values for every
+ * number of cores. SCHED_ERR_ARG on bad arguments. */
+int bias_build(uint64_t seed, double amp, int n_types, int n_p, int n_cores, double *bias);
 
 #ifdef __cplusplus
 }

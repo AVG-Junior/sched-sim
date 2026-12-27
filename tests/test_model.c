@@ -94,11 +94,11 @@ static void test_bad_params_keep_the_old_model(void)
 
 static void test_bias(void)
 {
-    enum { TYPES = 100, CORES = 100, N = TYPES * CORES };
+    enum { TYPES = 5000, CORES = 2, N = TYPES * CORES }; /* 1P + 1E: every entry is a draw */
     static double a[N], b[N], c[N];
-    CHECK(bias_build(7, 0.2, TYPES, CORES, a) == SCHED_OK);
-    CHECK(bias_build(7, 0.4, TYPES, CORES, b) == SCHED_OK);
-    CHECK(bias_build(8, 0.2, TYPES, CORES, c) == SCHED_OK);
+    CHECK(bias_build(7, 0.2, TYPES, 1, CORES, a) == SCHED_OK);
+    CHECK(bias_build(7, 0.4, TYPES, 1, CORES, b) == SCHED_OK);
+    CHECK(bias_build(8, 0.2, TYPES, 1, CORES, c) == SCHED_OK);
     double sum = 0;
     double lo = 2;
     double hi = 0;
@@ -115,19 +115,28 @@ static void test_bias(void)
     CHECK(fabs(sum / N - 1) < 0.005); /* 4.3 standard errors */
     CHECK(lo < 0.81 && hi > 1.19);
 
-    CHECK(bias_build(7, 0.2, TYPES, CORES, c) == SCHED_OK);
+    CHECK(bias_build(7, 0.2, TYPES, 1, CORES, c) == SCHED_OK);
     for (int k = 0; k < N; k++) {
         CHECK(!(a[k] < c[k]) && !(a[k] > c[k])); /* same seed: bit-identical */
     }
-    CHECK(bias_build(7, 0, 1, 4, a) == SCHED_OK);
+
+    /* 2P + 4E: cores of one kind share the value of the 1P + 1E table. */
+    CHECK(bias_build(7, 0.2, 3, 2, 6, c) == SCHED_OK);
+    for (int k = 0; k < 3 * 6; k++) {
+        double want = a[k / 6 * 2 + (k % 6 >= 2)];
+        CHECK(!(c[k] < want) && !(c[k] > want));
+    }
+    CHECK(bias_build(7, 0, 1, 2, 4, a) == SCHED_OK);
     CHECK(!(a[0] < 1) && !(a[0] > 1) && !(a[3] < 1) && !(a[3] > 1));
 
-    CHECK(bias_build(7, 1, 1, 1, a) == SCHED_ERR_ARG);
-    CHECK(bias_build(7, -0.1, 1, 1, a) == SCHED_ERR_ARG);
-    CHECK(bias_build(7, (double)NAN, 1, 1, a) == SCHED_ERR_ARG);
-    CHECK(bias_build(7, 0.2, 0, 1, a) == SCHED_ERR_ARG);
-    CHECK(bias_build(7, 0.2, 1, 0, a) == SCHED_ERR_ARG);
-    CHECK(bias_build(7, 0.2, 1, 1, NULL) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, 1, 1, 0, 1, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, -0.1, 1, 0, 1, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, (double)NAN, 1, 0, 1, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, 0.2, 0, 0, 1, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, 0.2, 1, -1, 1, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, 0.2, 1, 2, 1, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, 0.2, 1, 0, 0, a) == SCHED_ERR_ARG);
+    CHECK(bias_build(7, 0.2, 1, 0, 1, NULL) == SCHED_ERR_ARG);
 }
 
 /* Task 0 sends 8 bytes to task 1. Table: task 0 on P (0..10), message 2.5,

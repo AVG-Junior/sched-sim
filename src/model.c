@@ -93,16 +93,21 @@ double idle_energy(int core, double makespan, double busy)
     return idle < 0.0 ? 0.0 : power_of(core).idle * idle; /* < 0 only by rounding */
 }
 
-int bias_build(uint64_t seed, double amp, int n_types, int n_cores, double *bias)
+int bias_build(uint64_t seed, double amp, int n_types, int n_p, int n_cores, double *bias)
 {
-    if (bias == NULL || n_types <= 0 || n_cores <= 0 || !(amp >= 0.0) || !(amp < 1.0)) {
+    if (bias == NULL || n_types <= 0 || n_cores <= 0 || n_p < 0 || n_p > n_cores || !(amp >= 0.0) ||
+        !(amp < 1.0)) {
         return SCHED_ERR_ARG;
     }
     Rng r;
     rng_seed(&r, seed ^ 0x62696173ULL); /* "bias": not the noise stream of this seed */
-    size_t n = (size_t)n_types * (size_t)n_cores;
-    for (size_t k = 0; k < n; k++) {
-        bias[k] = 1.0 + amp * (2.0 * rng_uniform_pos(&r) - 1.0);
+    for (int t = 0; t < n_types; t++) {
+        /* Both are drawn even without P- or E-cores, so the next types keep theirs. */
+        double p = 1.0 + amp * (2.0 * rng_uniform_pos(&r) - 1.0);
+        double e = 1.0 + amp * (2.0 * rng_uniform_pos(&r) - 1.0);
+        for (int c = 0; c < n_cores; c++) {
+            *bias++ = c < n_p ? p : e;
+        }
     }
     return SCHED_OK;
 }
