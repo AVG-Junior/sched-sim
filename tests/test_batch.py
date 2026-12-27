@@ -138,6 +138,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert durations == {0: 2, 1: 2, 2: 6, 3: 6, 4: 6, 5: 6}
         model = six_settings[rr["run_id"]]["model"]
         assert model in ("module-b", "reference")
+        if "--expect-idle-power" in sys.argv:
+            assert model == "module-b"
+            assert all(r["energy_idle"] != "" for r in file_runs if r["rc"] == "0")
         for task in (t for t in six_tasks if t["run_id"] == rr["run_id"]):
             meta = six_settings[rr["run_id"]]
             power = float(meta["p_active"] if int(task["core"]) < 2 else meta["e_active"])

@@ -43,7 +43,11 @@ endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+  set(batch_test_args)
+  if(dag_reader AND SCHED_HAS_IDLE_POWER AND (TARGET sched_b OR SCHED_MODEL_SOURCE_DIR))
+    list(APPEND batch_test_args --expect-idle-power)
+  endif()
   add_test(NAME experiment_batch
-    COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_batch.py" "${PROJECT_BINARY_DIR}")
+    COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_batch.py" "${PROJECT_BINARY_DIR}" ${batch_test_args})
   set_tests_properties(experiment_batch PROPERTIES LABELS "regression")
 endif()
