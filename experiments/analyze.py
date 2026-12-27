@@ -86,7 +86,7 @@ def export_viewer(source, target):
     target.write_text(template, encoding="utf-8")
 
 
-def report(source, output):
+def report(source, output, viewer=True):
     required = ("run_id", "dag_id", "policy", "variant", "seed", "sigma", "n_p", "n_e", "rc",
                 "v", "e", "makespan", "energy_dynamic", "cross_core_edges", "transfer_volume",
                 "task_deadline_miss", "sched_time_us")
@@ -231,11 +231,32 @@ def report(source, output):
         result["dags_with_deadline"] = dag_eligible
         summary.append(result)
     write_csv(output / "summary.csv", summary, summary[0].keys())
+    across = defaultdict(list)
+    for entry in summary:
+        key = tuple(entry[field] for field in GROUP if field != "dag_id")
+        across[key].append(entry)
+    graph_summary = []
+    for key, entries in sorted(across.items()):
+        result = dict(zip((field for field in GROUP if field != "dag_id"), key))
+        result["graphs"] = len(entries)
+        for field in ("makespan", "speedup", "energy_dynamic", "offline_plan_us",
+                      "online_sched_us", "total_sched_us", "non_compute_us",
+                      "ema_delta_makespan_us"):
+            values = [row["mean_" + field] for row in entries if row["mean_" + field] is not None]
+            result["mean_" + field] = avg(values)
+            result["sd_" + field] = statistics.stdev(values) if len(values) > 1 else None
+        for field in ("task_miss_rate", "dag_miss_rate"):
+            values = [row[field] for row in entries if row[field] is not None]
+            result["mean_" + field] = avg(values)
+            result["sd_" + field] = statistics.stdev(values) if len(values) > 1 else None
+        graph_summary.append(result)
+    write_csv(output / "summary_across_dags.csv", graph_summary, graph_summary[0].keys())
     write_csv(output / "paired.csv", paired, ("run_id", "baseline", "baseline_variant", "baseline_run_id",
               "delta_makespan_us", "speedup", "offline_plan_us", "online_sched_us", "total_sched_us",
               "non_compute_us", "delta_non_compute_us", "task_deadlines", "task_deadline_miss",
               "task_miss_rate", "dag_deadline_miss", "ema_control_run_id", "ema_delta_makespan_us"))
-    export_viewer(source, output / "viewer.html")
+    if viewer:
+        export_viewer(source, output / "viewer.html")
     return len(runs), sum(row["rc"] != "0" for row in runs.values())
 
 

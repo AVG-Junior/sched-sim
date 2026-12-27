@@ -130,7 +130,8 @@ with tempfile.TemporaryDirectory() as tmp:
         model = six_settings[rr["run_id"]]["model"]
         assert model in ("module-b", "reference")
         for task in (t for t in six_tasks if t["run_id"] == rr["run_id"]):
-            power = 3 if model == "module-b" and int(task["core"]) < 2 else 1
+            meta = six_settings[rr["run_id"]]
+            power = float(meta["p_active"] if int(task["core"]) < 2 else meta["e_active"])
             assert float(task["energy"]) == power * (float(task["finish"]) - float(task["start"]))
         for policy, finish, miss in (("fifo-eft", 6, 1), ("edf-eft", 2, 0)):
             trial = next(r for r in file_runs if r["policy"] == policy)
@@ -150,6 +151,38 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(float(t["lft"]) == 30 and int(t["miss"]) == 0 for t in rr_tasks)
         assert sum(float(t["finish"]) - float(t["start"]) == 2 for t in rr_tasks
                    if sweep_runs[t["run_id"]]["n_p"] == "4") == 4
+
+        second = root / "other.dag"
+        second.write_text(graph.read_text(encoding="ascii").replace(" 2 6\n", " 4 12\n"),
+                          encoding="ascii")
+        seeds = root / "seeds.csv"
+        seeds.write_text("dag_id,seed\ntwo-types,11\nother,12\n", encoding="ascii")
+        trial_dir = root / "per-graph"
+        args = ["batch.py", "--build", BUILD, "--dag", graph, second, "--out", trial_dir,
+                "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds,
+                "--deadline-k", 2, "--sigmas", 0, "--no-viewer"]
+        if model == "module-b":
+            args.extend(["--power", 526, 48, 117, 33])
+        run(*args)
+        trials = {r["run_id"]: r for r in read(trial_dir / "runs.csv")}
+        meta = {r["run_id"]: r for r in read(trial_dir / "settings.csv")}
+        assert len(trials) == 36 and not (trial_dir / "viewer.html").exists()
+        assert {(r["dag_id"], r["seed"]) for r in trials.values()} == {
+            ("two-types", "11"), ("other", "12")}
+        if model == "module-b":
+            assert all(tuple(float(m[k]) for k in ("p_active", "p_idle", "e_active", "e_idle"))
+                       == (526, 48, 117, 33) for m in meta.values())
+        deadlines = {}
+        for task in read(trial_dir / "tasks.csv"):
+            trial = trials[task["run_id"]]
+            if trial["policy"] == "static-heft":
+                deadlines.setdefault(trial["dag_id"], set()).add(float(task["lft"]))
+        for trial in trials.values():
+            if trial["policy"] == "static-heft":
+                assert deadlines[trial["dag_id"]] == {2 * float(trial["makespan"])}
+        assert len({next(iter(values)) for values in deadlines.values()}) == 2
+        aggregate = read(trial_dir / "summary_across_dags.csv")
+        assert aggregate and all(row["graphs"] == "2" for row in aggregate)
 
     legacy = root / "legacy"
     run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)

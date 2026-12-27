@@ -1,5 +1,6 @@
 #include "dag_csr.h"
 #include "dag_io.h"
+#include "sched_heft.h"
 #include "workload.h"
 
 #include <stdio.h>
@@ -36,27 +37,70 @@ int workload_load(const char *path, int n_p, int n_e, WorkloadParams params, Dag
     }
     model = dag_export_csr_for_cores(input, n_p, total - n_p, params.latency, params.bandwidth,
                                      params.graph_deadline, &status);
-    dag_destroy(input);
     if (model == NULL) {
         (void)fprintf(stderr, "DAG input: %s\n", dag_status_str(status));
+        dag_destroy(input);
         return -1;
     }
 #ifdef SCHED_EXPERIMENT_USE_B
     ModelParams config = sched_model_default(n_p);
     config.latency = params.latency;
     config.bandwidth = params.bandwidth;
+    if (params.custom_power) {
+        config.p.active = params.p_active;
+        config.p.idle = params.p_idle;
+        config.e.active = params.e_active;
+        config.e.idle = params.e_idle;
+    }
     if (sched_model_set(&config) != SCHED_OK ||
         sched_model_set_times(model->exec_cost, model->v, columns, total) != SCHED_OK) {
         (void)fprintf(stderr, "Could not configure module B's workload model\n");
+        dag_destroy(input);
         workload_free();
         return -1;
     }
 #else
+    if (params.custom_power) {
+        (void)fprintf(stderr, "Custom power requires module B\n");
+        dag_destroy(input);
+        workload_free();
+        return -1;
+    }
     p_cores = n_p;
     type_columns = columns == 2;
     reference_params = params;
 #endif
     dag_csr_bind_sched_dag(model, dag);
+    if (params.deadline_k > 0.0) {
+        StaticPlan plan = {0};
+        int rc = sched_heft_build(dag, total, &plan);
+        double deadline = params.deadline_k * plan.makespan;
+        sched_static_free(&plan);
+        if (rc != SCHED_OK || !(deadline > 0.0)) {
+            dag_destroy(input);
+            workload_free();
+            return -1;
+        }
+        DagCsr *updated = dag_export_csr_for_cores(input, n_p, total - n_p, params.latency,
+                                                   params.bandwidth, deadline, &status);
+        if (updated == NULL) {
+            dag_destroy(input);
+            workload_free();
+            return -1;
+        }
+#ifdef SCHED_EXPERIMENT_USE_B
+        if (sched_model_set_times(updated->exec_cost, updated->v, columns, total) != SCHED_OK) {
+            dag_csr_destroy(updated);
+            dag_destroy(input);
+            workload_free();
+            return -1;
+        }
+#endif
+        dag_csr_destroy(model);
+        model = updated;
+        dag_csr_bind_sched_dag(model, dag);
+    }
+    dag_destroy(input);
     *cores = total;
     return 0;
 }

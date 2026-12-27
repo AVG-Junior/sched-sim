@@ -42,7 +42,7 @@ python3 experiments/batch.py --build build --out build/adaptation-sweep \
   --ema-lambdas 0 0.2 --bias-amplitudes 0 0.2 0.4
 ```
 
-每個策略共用同一組任務類型 × P/E 的 bias，分別在 `1 ± amplitude` 內均勻抽樣。bias 使用獨立於執行雜訊的亂數流，並在不同 λ、σ、幅度間保留相同的亂數樣本。幅度為 0 時所有因子為 1。EMA 掃描一律包含 λ = 0 的對照。EMA 在引擎內仍依任務類型與實體核心更新。
+每個策略共用同一組任務類型 × P/E 的 bias，分別在 `1 ± amplitude` 內均勻抽樣。bias 使用獨立於執行雜訊的亂數流，並在不同 λ、σ、幅度間保留相同的亂數樣本。幅度為 0 時所有因子為 1。EMA 掃描一律包含 λ = 0 的對照，實驗也保留 bias = 0 的組別。#17 合併後，EMA 在引擎內依任務類型與 P／E 更新。正式批次等 #17 合併後再跑。
 
 ### 讀取 A 的 .dag 檔
 
@@ -61,6 +61,10 @@ python3 experiments/batch.py --build build --out build/file-report \
 對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 4 --e-cores 4` 比較 2P＋4E 和 4P＋4E。每次載入都用 A 在 #6 提供的 `dag_export_csr_for_cores()` 依當次核心數重算 rank_u。指定正值 `--graph-deadline` 時，A 會在算完 rank_u 後重新分配任務期限。預設值 0 沿用檔案中的期限。
 
 `--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。CMake 已有 `sched_b` 時直接連結，整合前可用 `-DSCHED_MODEL_SOURCE_DIR=/path/to/module-b` 指向 B 的 checkout。其餘建置使用相同通訊參數的參考模型。三個批次參數都會記錄在 `manifest.json`。
+
+正式實驗可用 `--seed-map seeds.csv` 指定每張圖一個 seed，CSV 欄位為 `dag_id,seed`，圖名使用 DAG 檔名的 stem。相同圖的各策略及掃描條件共用該 seed。`--deadline-k 1.5` 依每張圖、每種核心配置的靜態 HEFT 預估 makespan 乘以 k 分配期限，與 `--graph-deadline` 擇一。各圖的平均與跨圖樣本標準差另存 `summary_across_dags.csv`，跨圖摘要假設輸入的圖屬於同一實驗條件，CCR 請分批執行。
+
+`--power P_ACTIVE P_IDLE E_ACTIVE E_IDLE` 可設定 B 的功率，例如 `--power 526 48 117 33`。各 run 的實際模型與功率記在 `settings.csv`。大批次可加 `--no-viewer`，並分開執行 EMA、β 和 CCR 掃描。
 
 以 B 的模型進行功率或 weighted 策略實驗時，確認 `settings.csv` 的 `model` 是 `module-b`。此模式呼叫 B 的 `sched_model_set()`、`sched_model_set_times()` 和 `bias_build()`，預設運算功率 P:E 為 3:1。參考模型的運算功率各為 1。閒置能耗仍待引擎及 CSV 接上 C 的 #15，B 的預設功率也待全組定案。
 

@@ -42,6 +42,7 @@ typedef struct {
 typedef struct {
     RunOptions options;
     double bias_amplitude;
+    double p_active, p_idle, e_active, e_idle;
 } ExperimentOptions;
 
 static double edf_priority(const SimState *state, int task, void *ctx)
@@ -161,8 +162,10 @@ static int write_run(FILE **streams, const CsvFiles *files, Config cfg, const St
         (rc == SCHED_OK && isfinite(offline) && fprintf(meta, "%.9f", offline) < 0)) {
         io = SCHED_ERR_IO;
     }
-    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s\n", weights->beta, weights->gamma,
-                weights->delta, options.ema_lambda, experiment->bias_amplitude, model_name) < 0) {
+    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s,%.17g,%.17g,%.17g,%.17g\n", weights->beta,
+                weights->gamma, weights->delta, options.ema_lambda, experiment->bias_amplitude,
+                model_name, experiment->p_active, experiment->p_idle, experiment->e_active,
+                experiment->e_idle) < 0) {
         io = SCHED_ERR_IO;
     }
     run_trace_free(&trace);
@@ -231,7 +234,7 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
                 (position == 0 &&
                  (csv_write_headers(&files) != SCHED_OK ||
                   fputs("run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude,"
-                        "model\n",
+                        "model,p_active,p_idle,e_active,e_idle\n",
                         streams[SETTINGS]) == EOF))) {
                 rc = -1;
             }
@@ -261,7 +264,7 @@ static int number(const char *s, double *out)
 
 int main(int argc, char **argv)
 {
-    if (argc < 9 || argc > 18) {
+    if (argc < 9 || argc > 25) {
         (void)fprintf(stderr,
                       "Usage: %s dag_id prefix seed sigma n_p beta gamma delta "
                       "[--adaptation lambda bias_amplitude] "
@@ -303,6 +306,23 @@ int main(int argc, char **argv)
         }
         file_arg += 4;
     }
+    if (argc > file_arg && strcmp(argv[file_arg], "--deadline-k") == 0) {
+        if (argc < file_arg + 3 || !number(argv[file_arg + 1], &params.deadline_k) ||
+            !(params.deadline_k > 0.0) || params.graph_deadline > 0.0) {
+            return 2;
+        }
+        file_arg += 2;
+    }
+    if (argc > file_arg && strcmp(argv[file_arg], "--power") == 0) {
+        if (argc < file_arg + 6 || !number(argv[file_arg + 1], &params.p_active) ||
+            !number(argv[file_arg + 2], &params.p_idle) ||
+            !number(argv[file_arg + 3], &params.e_active) ||
+            !number(argv[file_arg + 4], &params.e_idle)) {
+            return 2;
+        }
+        params.custom_power = 1;
+        file_arg += 5;
+    }
     if (argc > file_arg + 2) {
         return 2;
     }
@@ -322,6 +342,16 @@ int main(int argc, char **argv)
         return 2;
     }
     int e_cores = n_e < 0 ? cores - (int)n_p : (int)n_e;
+#ifdef SCHED_EXPERIMENT_USE_B
+    ModelParams power = sched_model_default((int)n_p);
+    experiment.p_active = params.custom_power ? params.p_active : power.p.active;
+    experiment.p_idle = params.custom_power ? params.p_idle : power.p.idle;
+    experiment.e_active = params.custom_power ? params.e_active : power.e.active;
+    experiment.e_idle = params.custom_power ? params.e_idle : power.e.idle;
+#else
+    experiment.p_active = 1.0;
+    experiment.e_active = 1.0;
+#endif
     Config cfg = {&dag, (int)n_p, e_cores, (uint64_t)seed, sigma, NULL, NULL};
     double *bias = NULL;
     int rc = make_bias(cfg, experiment.bias_amplitude, &experiment, &bias);

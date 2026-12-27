@@ -1,5 +1,6 @@
 """Run paired scheduling experiments sequentially with a fresh planner for each trial."""
 import argparse
+import csv
 import hashlib
 import itertools
 import json
@@ -18,20 +19,33 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for this batch")
     parser.add_argument("--dag", type=Path, nargs="+", help="module A .dag files (default: paper fixture)")
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
+    parser.add_argument("--seed-map", type=Path, help="CSV with dag_id,seed rows; one seed per DAG")
+    parser.add_argument("--no-viewer", action="store_true", help="skip the embedded viewer")
     parser.add_argument("--sigmas", type=float, nargs="+", default=[0.0, 0.3, 0.8])
     parser.add_argument("--p-cores", type=int, nargs="+", default=[1], help="leading P columns; remaining columns are E")
     parser.add_argument("--e-cores", type=int, help="explicit E-core count for .dag inputs")
     parser.add_argument("--comm-latency", type=float, help="cross-core message latency in us (default: 0)")
     parser.add_argument("--comm-bandwidth", type=float, help="cross-core bandwidth in bytes/us (default: 1)")
     parser.add_argument("--graph-deadline", type=float, help="assign task deadlines from this graph deadline in us")
+    parser.add_argument("--deadline-k", type=float, help="graph deadline = k times the static HEFT makespan")
+    parser.add_argument("--power", type=float, nargs=4, metavar=("P_ACTIVE", "P_IDLE", "E_ACTIVE", "E_IDLE"))
     parser.add_argument("--weights", action="append", nargs=3, type=float, metavar=("BETA", "GAMMA", "DELTA"))
     parser.add_argument("--ema-lambdas", type=float, nargs="+", default=[0.0],
                         help="EMA smoothing factors; the sweep always includes zero")
     parser.add_argument("--bias-amplitudes", type=float, nargs="+", default=[0.0],
                         help="bias factors are sampled uniformly from 1 ± amplitude")
     args = parser.parse_args()
+    if args.seed_map and not args.dag:
+        parser.error("--seed-map requires --dag")
     if args.e_cores is not None and (not args.dag or args.e_cores < 0):
         parser.error("--e-cores requires --dag and a nonnegative count")
+    if (args.deadline_k is not None or args.power is not None) and not args.dag:
+        parser.error("--deadline-k and --power require --dag")
+    if args.deadline_k is not None and (not math.isfinite(args.deadline_k) or args.deadline_k <= 0
+                                        or args.graph_deadline is not None):
+        parser.error("--deadline-k must be positive and cannot be combined with --graph-deadline")
+    if args.power and any(not math.isfinite(value) or value < 0 for value in args.power):
+        parser.error("power values must be finite and nonnegative")
     network = (args.comm_latency, args.comm_bandwidth, args.graph_deadline)
     if any(value is not None for value in network) and not args.dag:
         parser.error("communication settings and graph deadline require --dag")
@@ -70,10 +84,22 @@ def main():
             graphs[label] = file
             inputs[label] = {"source": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
     batch_id = uuid.uuid4().hex
+    seed_map = {}
+    if args.seed_map:
+        with args.seed_map.open(encoding="utf-8-sig", newline="") as file:
+            for row in csv.DictReader(file):
+                label, seed = row["dag_id"], int(row["seed"])
+                if label in seed_map or seed < 0 or seed >= 2**64:
+                    parser.error("seed-map contains duplicate DAGs or invalid seeds")
+                seed_map[label] = seed
+        if set(seed_map) != set(graphs):
+            parser.error("seed-map must contain exactly one entry for every DAG")
     ema_lambdas = args.ema_lambdas if 0 in args.ema_lambdas else [0.0, *args.ema_lambdas]
     manifest = {"batch_id": batch_id, "inputs": inputs, "worker": name, "seeds": args.seeds, "sigmas": args.sigmas,
                 "p_cores": args.p_cores, "e_cores": args.e_cores, "weights": weights,
                 "comm_latency": latency, "comm_bandwidth": bandwidth, "graph_deadline": graph_deadline,
+                "deadline_k": args.deadline_k, "power": args.power,
+                "seed_map": seed_map,
                 "ema_lambdas": ema_lambdas, "bias_amplitudes": args.bias_amplitudes,
                 "bias_model": "uniform by task type and P/E core type, seeded independently of noise"}
     try:
@@ -81,16 +107,24 @@ def main():
             combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights,
                                              ema_lambdas, args.bias_amplitudes)
             for i, (label, seed, sigma, n_p, weight, ema_lambda, bias) in enumerate(combinations, 1):
+                if seed_map and seed != args.seeds[0]:
+                    continue
+                if seed_map:
+                    seed = seed_map[label]
                 command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p),
                            *map(str, weight), "--adaptation", str(ema_lambda), str(bias)]
                 if graphs[label]:
                     command.extend(("--network", str(latency), str(bandwidth), str(graph_deadline)))
+                    if args.deadline_k is not None:
+                        command.extend(("--deadline-k", str(args.deadline_k)))
+                    if args.power is not None:
+                        command.extend(("--power", *map(str, args.power)))
                     command.append(str(graphs[label]))
                     if args.e_cores is not None:
                         command.append(str(args.e_cores))
                 subprocess.run(command, cwd=output, check=True)
             (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-            counts = report(output, output)
+            counts = report(output, output, viewer=not args.no_viewer)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"batch failed: {exc}\n")
     print(f"{counts[0]} runs, {counts[1]} failed. Results: {args.out.resolve()}")
