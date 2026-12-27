@@ -33,6 +33,22 @@ r ← r ＋ λ ·（運算時間 / est_time − r）
 
 `run_with()` 的 `RunOptions` 設定 λ 與 bias 表，適用於任何 policy。`run()`、`run_traced()` 等於沒有 bias、沒有 EMA。
 
+## 通訊、能耗與 bias（`include/sched_model.h`）
+
+B 的實作在 `src/model.c`，連結 `sched_b`。執行前用 `sched_model_set()` 設定參數。`est_time()` 仍由 workload 提供，等 A1c 定案。
+
+| 函式 | 定義 |
+|---|---|
+| `comm_time()` | L ＋ bytes / bw；同核心或 0 bytes 為 0 |
+| `energy()` | 運算功率 × 運算時間 |
+| `idle_energy()` | 閒置功率 ×（makespan − 該核心運算時間），等資料也算閒置 |
+| `bias_build()` | 每個（類型, 核心）均勻取自 1 ± 幅度；同一 seed 在不同幅度下是同一組圖樣 |
+
+- 時間 µs、功率 W，能耗為 µJ。運算與閒置能耗分開回報。
+- **預設功率是暫定值，不可寫進報告**：P 核 3 W／0.3 W，E 核 1 W／0.1 W（運算／閒置），等 B5 決定。
+- L 預設 0。若要設大於 0，須遠小於 0.1 × w̄，否則 CCR = 0.1 達不到。A 校正 CCR 與算 rank_u 時要用同一組 L、bw。
+- 雜訊平均為 1，但中位數小於 1（右側長尾）：多數任務比預估快，少數慢很多。
+
 ## 比較時必須遵守
 
 1. 同一組比較的所有 policy，包含照表執行，都經由 `run_with()` 傳入**同一張 bias 表**。
