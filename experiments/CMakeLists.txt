@@ -7,6 +7,11 @@ target_link_libraries(sched_paper_worker PRIVATE heft_fixture schedsim sched_fla
 # A's DAG reader can be supplied from its checkout before it is merged into develop.
 set(SCHED_DAG_SOURCE_DIR "" CACHE PATH "Module A checkout with src/dag_io.c")
 set(SCHED_MODEL_SOURCE_DIR "" CACHE PATH "Module B checkout with src/model.c")
+include(CheckStructHasMember)
+set(CMAKE_REQUIRED_INCLUDES "${PROJECT_SOURCE_DIR}/include")
+unset(SCHED_HAS_IDLE_POWER CACHE)
+check_struct_has_member("RunOptions" idle_power "sched_options.h" SCHED_HAS_IDLE_POWER LANGUAGE C)
+unset(CMAKE_REQUIRED_INCLUDES)
 if(SCHED_DAG_SOURCE_DIR AND NOT TARGET dag)
   add_library(experiment_dag STATIC
     "${SCHED_DAG_SOURCE_DIR}/src/dag.c" "${SCHED_DAG_SOURCE_DIR}/src/dag_io.c"
@@ -21,6 +26,9 @@ if(dag_reader)
   add_executable(sched_file_worker worker.c file_workload.c)
   target_include_directories(sched_file_worker PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_compile_definitions(sched_file_worker PRIVATE _POSIX_C_SOURCE=200809L)
+  if(SCHED_HAS_IDLE_POWER)
+    target_compile_definitions(sched_file_worker PRIVATE SCHED_HAS_IDLE_POWER)
+  endif()
   target_link_libraries(sched_file_worker PRIVATE schedsim ${dag_reader} sched_flags)
   if(TARGET sched_b)
     target_link_libraries(sched_file_worker PRIVATE sched_b)

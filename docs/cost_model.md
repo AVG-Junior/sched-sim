@@ -39,7 +39,7 @@ r ← r ＋ λ ·（運算時間 / est_time − r）
 
 - OCT 由 D 的 `sched_peft_oct_build()` 在執行前算一次，用原始 est_time。開 EMA 時只有 EFT 部分會修正，OCT 不變。
 - 引擎會檢查表的任務數、核心數與數值，不符回傳 `SCHED_ERR_ARG`。
-- 建表時間不在 `sched_time_us` 內，比較排程負擔時要另外加上。批次工具尚未執行動態 PEFT，動態策略的 `offline_plan_us` 目前留空；接上時需由呼叫端計時並填入。
+- 建表時間不在 `sched_time_us` 內，比較排程負擔時要另外加上。批次工具在每次動態 PEFT 執行前建立 OCT，並將建表時間記入 `offline_plan_us`。
 
 ## 照表執行：不得早於計畫開始
 

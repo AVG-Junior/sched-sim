@@ -74,6 +74,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert float(pair["task_miss_rate"]) == int(r["task_deadline_miss"]) / 9
     assert all(r["successes"] == r["pairs"] == "2" for r in read(data / "summary.csv"))
     assert 'id="dataset"' in (data / "viewer.html").read_text(encoding="utf-8")
+    sys.path.insert(0, str(ROOT / "experiments"))
+    import analyze
+    analyze.VIEWER_MAX_BYTES = 0
+    oversized = root / "oversized"
+    oversized.mkdir()
+    analyze.report(data, oversized)
+    assert (oversized / "summary.csv").is_file() and not (oversized / "viewer.html").exists()
     run("batch.py", "--build", BUILD, "--out", data, success=False)
 
     adaptive = root / "adaptation"
@@ -92,6 +99,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert adaptive_meta[control]["bias_amplitude"] == meta["bias_amplitude"]
             assert (adaptive_runs[control]["policy"], adaptive_runs[control]["variant"]) == (
                 trial["policy"], trial["variant"])
+            expected = float(trial["makespan"]) / float(adaptive_runs[control]["makespan"])
+            assert math.isclose(float(adaptive_pairs[rid]["ema_ratio"]), expected)
     biases = {}
     ema_changed = False
     for task in read(adaptive / "tasks.csv"):
@@ -133,6 +142,16 @@ with tempfile.TemporaryDirectory() as tmp:
             meta = six_settings[rr["run_id"]]
             power = float(meta["p_active"] if int(task["core"]) < 2 else meta["e_active"])
             assert float(task["energy"]) == power * (float(task["finish"]) - float(task["start"]))
+        if rr["energy_idle"]:
+            idle = float(rr["energy_idle"])
+            summary_row = next(r for r in read(six / "summary.csv") if r["policy"] == "round-robin")
+            assert math.isclose(float(summary_row["mean_energy_idle"]), idle)
+            assert math.isclose(float(summary_row["mean_energy_total"]),
+                                idle + float(rr["energy_dynamic"]))
+            for core in (c for c in read(six / "cores.csv") if c["run_id"] == rr["run_id"]):
+                idle_power = float(meta["p_idle"] if int(core["core"]) < 2 else meta["e_idle"])
+                assert abs(float(core["energy_idle"]) -
+                           idle_power * (float(rr["makespan"]) - float(core["busy"]))) < 0.002
         for policy, finish, miss in (("fifo-eft", 6, 1), ("edf-eft", 2, 0)):
             trial = next(r for r in file_runs if r["policy"] == policy)
             task = next(t for t in six_tasks if t["run_id"] == trial["run_id"] and t["task"] == "5")
@@ -183,6 +202,63 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len({next(iter(values)) for values in deadlines.values()}) == 2
         aggregate = read(trial_dir / "summary_across_dags.csv")
         assert aggregate and all(row["graphs"] == "2" for row in aggregate)
+
+        no_e = root / "missing-e"
+        run("batch.py", "--build", BUILD, "--dag", graph, "--out", no_e,
+            "--p-cores", 2, "--seeds", 1, "--sigmas", 0, success=False)
+        assert not no_e.exists()
+
+        broken = root / "broken.dag"
+        broken.write_text("not a DAG\n", encoding="ascii")
+        invalid_batch = root / "invalid-dag"
+        run("batch.py", "--build", BUILD, "--dag", graph, broken, "--out", invalid_batch,
+            "--p-cores", 2, "--e-cores", 4, "--seeds", 1, "--sigmas", 0, success=False)
+        assert not invalid_batch.exists()
+
+        tied = root / "tied.dag"
+        tied.write_text("DAG_FORMAT 1.0\nTASKS 2\nCORES 3\nSEED 0\nDESC tied\n"
+                        "T 0 0 1 -1 9 5 4\nT 1 0 1 -1 9 7 2\n", encoding="ascii")
+        tied_out = root / "tied-output"
+        run("batch.py", "--build", BUILD, "--dag", tied, "--out", tied_out,
+            "--p-cores", 3, "--seeds", 1, "--sigmas", 0)
+        pets = next(r for r in read(tied_out / "runs.csv") if r["policy"] == "static-pets")
+        assert float(pets["makespan"]) == 6
+
+        edge = root / "edge.dag"
+        edge.write_text("DAG_FORMAT 1.0\nTASKS 3\nCORES 2\nSEED 0\nDESC edge\n"
+                        "T 0 0 1 -1 2 2\nT 1 0 1 -1 2 2\nT 2 0 1 -1 2 2\n"
+                        "E 0 2 8\nE 1 2 8\n", encoding="ascii")
+        edge_out = root / "edge-output"
+        run("batch.py", "--build", BUILD, "--dag", edge, "--out", edge_out,
+            "--p-cores", 1, "--e-cores", 1, "--comm-latency", 3,
+            "--comm-bandwidth", 2, "--seeds", 1, "--sigmas", 0)
+        transfers = [t for t in read(edge_out / "transfers.csv")
+                     if t["src_core"] != t["dst_core"] and float(t["bytes"]) > 0]
+        assert transfers
+        assert all(abs(float(t["arrive"]) - float(t["start"]) -
+                       (3 + float(t["bytes"]) / 2)) < 0.002 for t in transfers)
+
+        edf_graph = root / "edf-tie.dag"
+        edf_graph.write_text("DAG_FORMAT 1.0\nTASKS 2\nCORES 2\nSEED 0\nDESC edf_tie\n"
+                             "T 0 0 1 10.000000000001 2 2\n"
+                             "T 1 0 1 10.000000000000 2 2\n", encoding="ascii")
+        edf_out = root / "edf-output"
+        run("batch.py", "--build", BUILD, "--dag", edf_graph, "--out", edf_out,
+            "--p-cores", 1, "--e-cores", 1, "--seeds", 1, "--sigmas", 0)
+        edf = next(r for r in read(edf_out / "runs.csv") if r["policy"] == "edf-eft")
+        assert {t["task"]: t["core"] for t in read(edf_out / "tasks.csv")
+                if t["run_id"] == edf["run_id"]} == {"0": "0", "1": "1"}
+
+        preserved = root / "report-failure"
+        inject = ("import sys; sys.path.insert(0, sys.argv[1]); import batch; "
+                  "batch.report=lambda *a, **k: (_ for _ in ()).throw(ValueError('test failure')); "
+                  "sys.argv=['batch.py', *sys.argv[2:]]; batch.main()")
+        result = subprocess.run([sys.executable, "-B", "-c", inject, str(ROOT / "experiments"),
+                                 "--build", str(BUILD), "--dag", str(graph), "--out", str(preserved),
+                                 "--p-cores", "2", "--e-cores", "4", "--seeds", "1", "--sigmas", "0"],
+                                capture_output=True, text=True, check=False)
+        assert result.returncode != 0
+        assert (preserved / "manifest.json").is_file() and len(read(preserved / "runs.csv")) == 18
 
     legacy = root / "legacy"
     run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)

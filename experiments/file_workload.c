@@ -29,6 +29,11 @@ int workload_load(const char *path, int n_p, int n_e, WorkloadParams params, Dag
         return -1;
     }
     int columns = input->num_core_types;
+    if (columns == 2 && n_e < 0) {
+        (void)fprintf(stderr, "Two-column P/E DAG requires an explicit E-core count\n");
+        dag_destroy(input);
+        return -1;
+    }
     int total = n_e < 0 ? columns : n_p + n_e;
     if (total <= 0 || n_p > total || (columns != 2 && columns != total)) {
         (void)fprintf(stderr, "DAG has %d cost columns for the requested core counts\n", columns);

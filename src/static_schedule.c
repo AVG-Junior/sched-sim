@@ -369,6 +369,22 @@ static int init_pets(const Dag *dag, const StaticWork *work, int n_cores, int *o
             rc = pets_priorities(dag, work, n_cores, order, priorities);
         }
         if (rc == SCHED_OK) {
+            double max_score = 0.0, max_acc = 0.0;
+            for (size_t i = 0; i < tasks; i++) {
+                max_score = fmax(max_score, priorities[i].score);
+                max_acc = fmax(max_acc, priorities[i].acc);
+            }
+            int score_exp = 0, acc_exp = 0;
+            (void)frexp(max_score, &score_exp);
+            (void)frexp(max_acc, &acc_exp);
+            int score_shift = 40 - score_exp;
+            int acc_shift = 40 - acc_exp;
+            for (size_t i = 0; i < tasks; i++) {
+                priorities[i].score =
+                    ldexp(nearbyint(ldexp(priorities[i].score, score_shift)), -score_shift);
+                priorities[i].acc =
+                    ldexp(nearbyint(ldexp(priorities[i].acc, acc_shift)), -acc_shift);
+            }
             qsort(priorities, tasks, sizeof *priorities, compare_pets_priority);
             for (int i = 0; i < dag->v; i++) {
                 rank[priorities[i].task] = (double)(dag->v - i);

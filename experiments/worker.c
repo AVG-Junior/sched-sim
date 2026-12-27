@@ -47,9 +47,12 @@ typedef struct {
 
 static double edf_priority(const SimState *state, int task, void *ctx)
 {
-    (void)ctx;
     const Dag *dag = sim_dag(state);
-    return dag->deadline == NULL ? -(double)INFINITY : -dag->deadline[task];
+    if (dag->deadline == NULL || !isfinite(dag->deadline[task])) {
+        return -(double)INFINITY;
+    }
+    int shift = *(const int *)ctx;
+    return -ldexp(nearbyint(ldexp(dag->deadline[task], shift)), -shift);
 }
 
 static int make_bias(Config cfg, double amplitude, ExperimentOptions *experiment, double **storage)
@@ -185,6 +188,16 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
     fifo_eft.priority = sched_policy_rr.priority;
     Policy edf_eft = sched_policy_eft;
     edf_eft.priority = edf_priority;
+    double max_deadline = 0.0;
+    for (int task = 0; cfg.dag->deadline != NULL && task < cfg.dag->v; task++) {
+        if (isfinite(cfg.dag->deadline[task])) {
+            max_deadline = fmax(max_deadline, cfg.dag->deadline[task]);
+        }
+    }
+    int exponent = 0;
+    (void)frexp(max_deadline, &exponent);
+    int deadline_shift = 40 - exponent;
+    edf_eft.ctx = &deadline_shift;
     const Strategy strategies[] = {
         {.name = "static-heft", .build = sched_heft_build},
         {.name = "static-peft", .build = sched_peft_build},
@@ -264,6 +277,23 @@ static int number(const char *s, double *out)
 
 int main(int argc, char **argv)
 {
+    if (argc == 5 && strcmp(argv[1], "--check-dag") == 0) {
+        char *end = NULL;
+        long p = strtol(argv[3], &end, 10);
+        if (end == argv[3] || *end != '\0' || p < 0 || p > INT_MAX) {
+            return 2;
+        }
+        long e = strtol(argv[4], &end, 10);
+        if (end == argv[4] || *end != '\0' || e < -1 || e > INT_MAX - p) {
+            return 2;
+        }
+        Dag dag = {0};
+        int cores = 0;
+        WorkloadParams params = {.bandwidth = 1.0};
+        int rc = workload_load(argv[2], (int)p, (int)e, params, &dag, &cores);
+        workload_free();
+        return rc == 0 ? 0 : 2;
+    }
     if (argc < 9 || argc > 25) {
         (void)fprintf(stderr,
                       "Usage: %s dag_id prefix seed sigma n_p beta gamma delta "
@@ -355,12 +385,26 @@ int main(int argc, char **argv)
     Config cfg = {&dag, (int)n_p, e_cores, (uint64_t)seed, sigma, NULL, NULL};
     double *bias = NULL;
     int rc = make_bias(cfg, experiment.bias_amplitude, &experiment, &bias);
+#if defined(SCHED_HAS_IDLE_POWER) && defined(SCHED_EXPERIMENT_USE_B)
+    double *idle_power = calloc((size_t)cores, sizeof *idle_power);
+    if (idle_power == NULL) {
+        rc = SCHED_ERR_NOMEM;
+    } else {
+        for (int core = 0; core < cores; core++) {
+            idle_power[core] = core < (int)n_p ? experiment.p_idle : experiment.e_idle;
+        }
+        experiment.options.idle_power = idle_power;
+    }
+#endif
     if (rc == SCHED_OK) {
         rc = run_grid(cfg, argv[1], argv[2], weights, &experiment);
     } else {
         (void)fprintf(stderr, "Could not initialize EMA/bias for workload: rc=%d\n", rc);
     }
     free(bias);
+#if defined(SCHED_HAS_IDLE_POWER) && defined(SCHED_EXPERIMENT_USE_B)
+    free(idle_power);
+#endif
     workload_free();
     return rc == 0 ? 0 : 1;
 }

@@ -15,6 +15,7 @@ python3 experiments/batch.py --build build --out build/report
 ### Baseline 與 PEFT 消融
 
 - `fifo-eft` 依任務進入 ready queue 的順序派工，`edf-eft` 優先處理有 deadline 且期限最早的任務，deadline 同分以任務 ID 決定。兩者都從閒置核心選最小 EFT，核心同分取編號小者。
+- 若工作負載沒有期限，`edf-eft` 的所有任務同優先序，依任務 ID 決定派工順序。
 - `static-pets` 依 DAG 層、平均執行成本（ACC）、後繼通訊成本總和（DTC）與最大前驅 rank 排序，在每顆核心找可插入的時段，選最早完成者。保留論文表格中的小數 rank，rank 同分用較低 ACC 再比任務 ID，核心同分取編號小者。[PETS 論文](https://par.cse.nsysu.edu.tw/resource/paper/2020/200908/Performance%20Effective%20Task%20Scheduling%20Algorithm%20for%20Heterogeneous.pdf)
 
 四組消融都只考慮閒置核心，沿用同一批次的 DAG、核心、seed、σ、EMA 和 bias，`dynamic-eft` 為共同對照。
@@ -56,7 +57,7 @@ python3 experiments/batch.py --build build --out build/file-report \
   --dag ../sched-dag-a/data/heft_paper_10nodes.dag --seeds 1 2 --sigmas 0 0.4
 ```
 
-`--dag` 可一次列多個不同檔名的圖。省略 `--e-cores` 時，每個執行成本欄對應到一個實體核心，`--p-cores` 標記前幾欄為 P，其餘為 E。
+`--dag` 可一次列多個不同檔名的圖。兩欄成本檔必須指定 `--e-cores`。其他欄數在省略 `--e-cores` 時，每欄對應一個實體核心，`--p-cores` 標記前幾欄為 P，其餘為 E。
 
 對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 4 --e-cores 4` 比較 2P＋4E 和 4P＋4E。每次載入都用 A 在 #6 提供的 `dag_export_csr_for_cores()` 依當次核心數重算 rank_u。指定正值 `--graph-deadline` 時，A 會在算完 rank_u 後重新分配任務期限。預設值 0 沿用檔案中的期限。
 
@@ -64,11 +65,13 @@ python3 experiments/batch.py --build build --out build/file-report \
 
 正式實驗可用 `--seed-map seeds.csv` 指定每張圖一個 seed，CSV 欄位為 `dag_id,seed`，圖名使用 DAG 檔名的 stem。相同圖的各策略及掃描條件共用該 seed。`--deadline-k 1.5` 依每張圖、每種核心配置的靜態 HEFT 預估 makespan 乘以 k 分配期限，與 `--graph-deadline` 擇一。各圖的平均與跨圖樣本標準差另存 `summary_across_dags.csv`，跨圖摘要假設輸入的圖屬於同一實驗條件，CCR 請分批執行。
 
-`--power P_ACTIVE P_IDLE E_ACTIVE E_IDLE` 可設定 B 的功率，例如 `--power 526 48 117 33`。各 run 的實際模型與功率記在 `settings.csv`。大批次可加 `--no-viewer`，並分開執行 EMA、β 和 CCR 掃描。
+`--power P_ACTIVE P_IDLE E_ACTIVE E_IDLE` 可設定 B 的功率，例如 `--power 3 0.3 1 0.1`。各 run 的實際模型與功率記在 `settings.csv`。大批次可加 `--no-viewer`，並分開執行 EMA、β 和 CCR 掃描。
+
+批次開始前先檢查各 DAG 與核心配置。開始執行後，原始 CSV 和 `manifest.json` 寫入指定目錄，報表或後續 run 失敗時保留已寫入的檔案。CSV 總大小超過 32 MiB 時自動略過 viewer。跨圖 EMA 比值以每張圖的 EMA makespan 除以相同條件下 λ = 0 的 makespan，再計算平均與標準誤。
 
 以 B 的模型進行功率或 weighted 策略實驗時，確認 `settings.csv` 的 `model` 是 `module-b`。此模式呼叫 B 的 `sched_model_set()`、`sched_model_set_times()` 和 `bias_build()`，預設運算功率 P:E 為 3:1。參考模型的運算功率各為 1。閒置能耗仍待引擎及 CSV 接上 C 的 #15，B 的預設功率也待全組定案。
 
-跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
+跨核傳輸由 `--comm-latency` 和 `--comm-bandwidth` 指定，同核傳輸時間為 0。功率取決於實際連結的模型與 `--power`；預設通訊參數為 L = 0、頻寬 1 byte/μs。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
 
 ## D1 靜態排程交接
 

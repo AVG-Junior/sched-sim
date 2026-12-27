@@ -10,7 +10,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from analyze import new_output, report
+from analyze import report
 
 
 def main():
@@ -103,28 +103,36 @@ def main():
                 "ema_lambdas": ema_lambdas, "bias_amplitudes": args.bias_amplitudes,
                 "bias_model": "uniform by task type and P/E core type, seeded independently of noise"}
     try:
-        with new_output(args.out) as output:
-            combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights,
-                                             ema_lambdas, args.bias_amplitudes)
-            for i, (label, seed, sigma, n_p, weight, ema_lambda, bias) in enumerate(combinations, 1):
-                if seed_map and seed != args.seeds[0]:
-                    continue
-                if seed_map:
-                    seed = seed_map[label]
-                command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p),
-                           *map(str, weight), "--adaptation", str(ema_lambda), str(bias)]
-                if graphs[label]:
-                    command.extend(("--network", str(latency), str(bandwidth), str(graph_deadline)))
-                    if args.deadline_k is not None:
-                        command.extend(("--deadline-k", str(args.deadline_k)))
-                    if args.power is not None:
-                        command.extend(("--power", *map(str, args.power)))
-                    command.append(str(graphs[label]))
-                    if args.e_cores is not None:
-                        command.append(str(args.e_cores))
-                subprocess.run(command, cwd=output, check=True)
-            (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-            counts = report(output, output, viewer=not args.no_viewer)
+        output = args.out.resolve()
+        if output.exists():
+            raise ValueError(f"output already exists: {output}")
+        for path in graphs.values():
+            if path is not None:
+                for n_p in args.p_cores:
+                    subprocess.run([str(worker), "--check-dag", str(path), str(n_p),
+                                    str(args.e_cores if args.e_cores is not None else -1)], check=True)
+        output.mkdir(parents=True)
+        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights,
+                                         ema_lambdas, args.bias_amplitudes)
+        for i, (label, seed, sigma, n_p, weight, ema_lambda, bias) in enumerate(combinations, 1):
+            if seed_map and seed != args.seeds[0]:
+                continue
+            if seed_map:
+                seed = seed_map[label]
+            command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p),
+                       *map(str, weight), "--adaptation", str(ema_lambda), str(bias)]
+            if graphs[label]:
+                command.extend(("--network", str(latency), str(bandwidth), str(graph_deadline)))
+                if args.deadline_k is not None:
+                    command.extend(("--deadline-k", str(args.deadline_k)))
+                if args.power is not None:
+                    command.extend(("--power", *map(str, args.power)))
+                command.append(str(graphs[label]))
+                if args.e_cores is not None:
+                    command.append(str(args.e_cores))
+            subprocess.run(command, cwd=output, check=True)
+        counts = report(output, output, viewer=not args.no_viewer)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"batch failed: {exc}\n")
     print(f"{counts[0]} runs, {counts[1]} failed. Results: {args.out.resolve()}")

@@ -4,6 +4,7 @@ import csv
 import json
 import math
 import statistics
+import sys
 import tempfile
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from pathlib import Path
 
 
 GUI = Path(__file__).resolve().parents[1] / "gui"
+VIEWER_MAX_BYTES = 32 * 1024 * 1024
 TABLES = ("runs", "tasks", "cores", "transfers")
 CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta", "bias_amplitude", "ema_lambda")
 GROUP = (*CONDITIONS, "policy", "variant")
@@ -174,8 +176,10 @@ def report(source, output, viewer=True):
                                 ("online_sched_us", online), ("total_sched_us", total),
                                 ("non_compute_us", non_compute_us)):
                 metrics[name].append(value)
-            for field in ("energy_dynamic", "cross_core_edges", "transfer_volume"):
+            for field in ("energy_dynamic", "energy_idle", "cross_core_edges", "transfer_volume"):
                 metrics[field].append(number(run, field))
+            dynamic, idle = number(run, "energy_dynamic"), number(run, "energy_idle")
+            metrics["energy_total"].append(dynamic + idle if dynamic is not None and idle is not None else None)
             task_eligible = deadlines[rid]
             task_miss = int(run["task_deadline_miss"]) if task_eligible else 0
             miss += task_miss
@@ -203,7 +207,10 @@ def report(source, output, viewer=True):
             ema_control = (controls[0] if run["ema_lambda"] and float(run["ema_lambda"]) > 0
                            and len(controls) == 1 and controls[0]["rc"] == "0" else None)
             ema_delta = span - number(ema_control, "makespan") if ema_control else None
+            control_span = number(ema_control, "makespan") if ema_control else None
+            ema_ratio = span / control_span if control_span else None
             metrics["ema_delta_makespan_us"].append(ema_delta)
+            metrics["ema_ratio"].append(ema_ratio)
             paired.append(dict(run_id=rid, baseline=baseline, baseline_variant=baseline_variant,
                                baseline_run_id=reference["run_id"] if reference else "",
                                delta_makespan_us=delta, speedup=speedup, offline_plan_us=offline,
@@ -214,13 +221,13 @@ def report(source, output, viewer=True):
                                task_miss_rate=task_miss / task_eligible if task_eligible else None,
                                dag_deadline_miss=dag_missed,
                                ema_control_run_id=ema_control["run_id"] if ema_control else "",
-                               ema_delta_makespan_us=ema_delta))
+                               ema_delta_makespan_us=ema_delta, ema_ratio=ema_ratio))
         result = dict(zip(GROUP, group))
         result.update(attempts=len(members), successes=len(ok), failures=len(members)-len(ok),
                       pairs=wins+ties+losses, wins=wins, ties=ties, losses=losses)
-        for field in ("makespan", "speedup", "energy_dynamic", "cross_core_edges", "transfer_volume",
+        for field in ("makespan", "speedup", "energy_dynamic", "energy_idle", "energy_total", "cross_core_edges", "transfer_volume",
                       "offline_plan_us", "online_sched_us", "total_sched_us", "non_compute_us",
-                      "ema_delta_makespan_us"):
+                      "ema_delta_makespan_us", "ema_ratio"):
             result["mean_" + field] = avg(metrics[field])
         result["total_sched_samples"] = sum(value is not None for value in metrics["total_sched_us"])
         result["sd_makespan"] = statistics.stdev(metrics["makespan"]) if len(ok) > 1 else None
@@ -239,12 +246,14 @@ def report(source, output, viewer=True):
     for key, entries in sorted(across.items()):
         result = dict(zip((field for field in GROUP if field != "dag_id"), key))
         result["graphs"] = len(entries)
-        for field in ("makespan", "speedup", "energy_dynamic", "offline_plan_us",
+        for field in ("makespan", "speedup", "energy_dynamic", "energy_idle", "energy_total", "offline_plan_us",
                       "online_sched_us", "total_sched_us", "non_compute_us",
-                      "ema_delta_makespan_us"):
+                      "ema_delta_makespan_us", "ema_ratio"):
             values = [row["mean_" + field] for row in entries if row["mean_" + field] is not None]
             result["mean_" + field] = avg(values)
             result["sd_" + field] = statistics.stdev(values) if len(values) > 1 else None
+            if field == "ema_ratio":
+                result["se_ema_ratio"] = statistics.stdev(values) / math.sqrt(len(values)) if len(values) > 1 else None
         for field in ("task_miss_rate", "dag_miss_rate"):
             values = [row[field] for row in entries if row[field] is not None]
             result["mean_" + field] = avg(values)
@@ -254,9 +263,12 @@ def report(source, output, viewer=True):
     write_csv(output / "paired.csv", paired, ("run_id", "baseline", "baseline_variant", "baseline_run_id",
               "delta_makespan_us", "speedup", "offline_plan_us", "online_sched_us", "total_sched_us",
               "non_compute_us", "delta_non_compute_us", "task_deadlines", "task_deadline_miss",
-              "task_miss_rate", "dag_deadline_miss", "ema_control_run_id", "ema_delta_makespan_us"))
+              "task_miss_rate", "dag_deadline_miss", "ema_control_run_id", "ema_delta_makespan_us", "ema_ratio"))
     if viewer:
-        export_viewer(source, output / "viewer.html")
+        if sum((source / (name + ".csv")).stat().st_size for name in TABLES) <= VIEWER_MAX_BYTES:
+            export_viewer(source, output / "viewer.html")
+        else:
+            print("Viewer skipped because the input CSV files exceed 32 MiB.", file=sys.stderr)
     return len(runs), sum(row["rc"] != "0" for row in runs.values())
 
 
