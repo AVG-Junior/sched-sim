@@ -259,7 +259,7 @@ static void test_ema_follows_closed_form(void)
     static int type[CHAIN];
     static double rank[CHAIN];
     static const double bias[2] = {2.0, 0.5};
-    const RunOptions o = {0.25, bias, 2};
+    const RunOptions o = {0.25, bias, 2, NULL};
     for (int i = 0; i < CHAIN; i++) {
         soff[i] = i;
         succ[i] = i + 1;
@@ -291,7 +291,7 @@ static void test_ema_follows_closed_form(void)
 static void test_ema_without_error_changes_nothing(void)
 {
     Dag d = big_dag();
-    const RunOptions o = {0.3, NULL, BT};
+    const RunOptions o = {0.3, NULL, BT, NULL};
     Config cfg = {&d, 1, BC - 1, 1, 0.0, &sched_policy_eft_wait, NULL};
     est_tab = NULL;
     est_scale = 0.1;
@@ -315,7 +315,7 @@ static void test_ema_reduces_error(void)
         bias[k] = 2.0;
     }
     Dag d = big_dag();
-    const RunOptions o = {0.2, bias, BT};
+    const RunOptions o = {0.2, bias, BT, NULL};
     double err_raw = 0;
     double err_ema = 0;
     est_tab = NULL;
@@ -361,8 +361,8 @@ static void test_errors(void)
     const CostParams ok = {1, 1, 1, 1, NULL};
     const Policy pol = sched_policy_weighted(&ok);
     CHECK(run_rc(&d, &pol, NULL) == SCHED_OK);
-    const RunOptions full = {1, NULL, BT};
-    const RunOptions over = {1.5, NULL, BT};
+    const RunOptions full = {1, NULL, BT, NULL};
+    const RunOptions over = {1.5, NULL, BT, NULL};
     CHECK(run_rc(&d, &pol, &full) == SCHED_OK && run_rc(&d, &pol, &over) == SCHED_ERR_ARG);
 
     for (int k = 0; k < 3; k++) {
@@ -374,13 +374,13 @@ static void test_errors(void)
             Policy w = sched_policy_weighted(&p[m]);
             CHECK(run_rc(&d, &w, NULL) == SCHED_ERR_ARG);
         }
-        RunOptions o = {bad[k], NULL, BT};
+        RunOptions o = {bad[k], NULL, BT, NULL};
         CHECK(run_rc(&d, &pol, &o) == SCHED_ERR_ARG);
         double bias[BT * BC];
         for (int i = 0; i < BT * BC; i++) {
             bias[i] = 1.0;
         }
-        RunOptions ob = {0, bias, BT};
+        RunOptions ob = {0, bias, BT, NULL};
         CHECK(run_rc(&d, &pol, &ob) == SCHED_OK);
         bias[BT * BC - 1] = bad[k];
         CHECK(run_rc(&d, &pol, &ob) == SCHED_ERR_ARG);
@@ -391,18 +391,18 @@ static void test_errors(void)
     CHECK(run_rc(&d, &null_ctx, NULL) == SCHED_ERR_ARG);
 
     /* Task types only matter once EMA or bias uses them. */
-    const RunOptions off = {0, NULL, 0};
-    const RunOptions few = {0.2, NULL, BT - 1};
-    const RunOptions zero = {0.2, NULL, 0};
+    const RunOptions off = {0, NULL, 0, NULL};
+    const RunOptions few = {0.2, NULL, BT - 1, NULL};
+    const RunOptions zero = {0.2, NULL, 0, NULL};
     CHECK(run_rc(&d, &sched_policy_rr, &off) == SCHED_OK);
     CHECK(run_rc(&d, &sched_policy_rr, &few) == SCHED_ERR_ARG);
     CHECK(run_rc(&d, &sched_policy_rr, &zero) == SCHED_ERR_ARG);
     b_type[3] = -1;
-    const RunOptions all = {0.2, NULL, BT};
+    const RunOptions all = {0.2, NULL, BT, NULL};
     CHECK(run_rc(&d, &sched_policy_rr, NULL) == SCHED_OK);
     CHECK(run_rc(&d, &sched_policy_rr, &all) == SCHED_ERR_ARG);
     d.task_type = NULL;
-    const RunOptions one_type = {0.2, NULL, 1};
+    const RunOptions one_type = {0.2, NULL, 1, NULL};
     CHECK(run_rc(&d, &sched_policy_rr, &one_type) == SCHED_OK);
 
     /* Never pick a core by accident. */

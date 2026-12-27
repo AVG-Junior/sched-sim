@@ -16,7 +16,7 @@ cost(i, j) = (EFT − now) / w̄ ＋ β · E / Ē ＋ γ · move ＋ δ · max(0
 
 - 時間項權重固定為 1，只掃 β、γ、δ。
 - 尺度在 run 開始前用 `est_time()` 算一次：w̄、Ē 是所有任務 × 所有核心的平均，d̄ 是全部邊資料量 ÷ 任務數。尺度為 0 時該項為 0。
-- 任務依 rank_u 排序；成本同分取小 core id。
+- 任務依 rank_u 排序；成本同分取小 core id。`wait` = 1 時，忙碌核心要嚴格較好才等待；與閒置核心同分就用閒置核心，不論編號。
 - 權重全 0 時等於動態 EFT（`wait` = 0）或 EFT-wait（`wait` = 1）。理論上，最後一位元的捨入可能讓極接近的兩個值變成同分。
 - 加權和只能找到 Pareto 前緣的凸部分。
 - move 與 EFT 內的通訊延遲相關，應視為「偏好少搬資料」，不是獨立的成本。
@@ -33,17 +33,36 @@ r ← r ＋ λ ·（運算時間 / est_time − r）
 
 `run_with()` 的 `RunOptions` 設定 λ 與 bias 表，適用於任何 policy。`run()`、`run_traced()` 等於沒有 bias、沒有 EMA。
 
+## 動態 PEFT
+
+`sched_policy_peft(&oct, wait)`：優先序為 `oct.rank`（大者先），選 EFT ＋ OCT 最小的核心，同分選編號小的。`wait` = 1 時，忙碌核心要嚴格較好才等待；與閒置核心同分就用閒置核心，不論編號。
+
+- OCT 由 D 的 `sched_peft_oct_build()` 在執行前算一次，用原始 est_time。開 EMA 時只有 EFT 部分會修正，OCT 不變。
+- 引擎會檢查表的任務數、核心數與數值，不符回傳 `SCHED_ERR_ARG`。
+- 建表時間不在 `sched_time_us` 內，比較排程負擔時要另外加上。批次工具尚未執行動態 PEFT，動態策略的 `offline_plan_us` 目前留空；接上時需由呼叫端計時並填入。
+
+## 照表執行：不得早於計畫開始
+
+`RunOptions.not_before` 給每個任務的最早開始時間，通常傳 `StaticPlan.planned_start`。只能用在照表執行。
+
+開始 = max(就緒, 核心可用, not_before, 資料到齊)
+
+- **不提前保留核心。** 等計畫時間算 idle，等資料才算 wait。每顆核心的順序由表固定，所以提前保留不會改變開始與完成時間。
+- **wait、idle 不可與盡早開始模式比較。** `planned_start` 已包含預估的資料到達時間，所以原本算 wait 的時間多半改算 idle。例如論文範例的 HEFT 表在 σ = 0 時，兩種模式的 makespan 都是 80，wait 總和卻是 61 與 0。要比較請用 wait ＋ idle。
+- σ = 0 且沒有 bias 時，結果與計畫相同。
+- 固定順序下，它不會比現行（盡早開始）模式快；用途是對照。
+
 ## 比較時必須遵守
 
 1. 同一組比較的所有 policy，包含照表執行，都經由 `run_with()` 傳入**同一張 bias 表**。
 2. bias 不可用 `Config.seed` 的同一條亂數抽，否則會與雜訊相關。
-3. 對照要配對：加權（`wait` = 0）比 `dynamic-eft`；加權（`wait` = 1）比 `dynamic-eft-wait`。
+3. 對照要配對：加權（`wait` = 0）與 `dynamic-peft` 比 `dynamic-eft`；加權（`wait` = 1）與 `dynamic-peft-wait` 比 `dynamic-eft-wait`。
 4. 一定要有 λ = 0 的對照。
 5. B 提供閒置功率之前，**不可用能耗比較 policy 的優劣**：目前只算運算段。
 
 ## 等待策略的兩個假設
 
-`dynamic-eft-wait` 與加權（`wait` = 1）都有以下限制，報告中應說明：
+`dynamic-eft-wait`、`dynamic-peft-wait` 與加權（`wait` = 1）都有以下限制，報告中應說明：
 
 - **看不到排隊。** `sim_eft()` 只看核心正在執行的任務，不知道還有哪些任務也在等同一顆核心。P 核越快，越多任務擠著等它，E 核反而閒置。
 - **超過預估的核心視為「現在就會空」。** 排程器不知道任務還要多久，因此可能一直等下去，直到該任務完成。
@@ -54,6 +73,8 @@ runs.csv 建議命名，參數值另存一份以 `run_id` 對應的檔案：
 |---|---|---|
 | EFT | `dynamic-eft`／`dynamic-eft-wait` | （空） |
 | EFT＋EMA | 同上 | `ema` |
+| PEFT | `dynamic-peft`／`dynamic-peft-wait` | （空）；有 EMA 時 `ema` |
+| 照表，不得早於計畫開始 | `static-heft` 等 | `not-before` |
 | 加權 | `weighted` | `idle`／`wait` |
 | 加權＋EMA | `weighted` | `idle-ema`／`wait-ema` |
 

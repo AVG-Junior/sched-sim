@@ -69,7 +69,8 @@ set_tests_properties(properties properties_large properties_tolerance PROPERTIES
 # bit-identical logs and results (times in %a via SCHED_LOG_HEX). The target's
 # -O flag comes after the build type's, so it wins.
 foreach(opt O0 O2)
-  add_library(schedsim_det_${opt} STATIC ${SCHED_ENGINE_SOURCES_ABS})
+  add_library(schedsim_det_${opt} STATIC ${SCHED_ENGINE_SOURCES_ABS}
+              ${PROJECT_SOURCE_DIR}/src/static_schedule.c) # OCT and HEFT plan
   target_include_directories(schedsim_det_${opt} PUBLIC ${PROJECT_SOURCE_DIR}/include
                              PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_compile_definitions(schedsim_det_${opt} PRIVATE _POSIX_C_SOURCE=200809L SCHED_LOG_HEX=1)
