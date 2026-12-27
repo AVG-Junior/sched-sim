@@ -44,6 +44,7 @@ typedef struct {
     double bias_amplitude;
     double p_active, p_idle, e_active, e_idle;
     double deadline_k, graph_deadline;
+    double ccr, comm_latency, comm_bandwidth;
 } ExperimentOptions;
 
 static double edf_priority(const SimState *state, int task, void *ctx)
@@ -166,11 +167,22 @@ static int write_run(FILE **streams, const CsvFiles *files, Config cfg, const St
         (rc == SCHED_OK && isfinite(offline) && fprintf(meta, "%.9f", offline) < 0)) {
         io = SCHED_ERR_IO;
     }
-    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n",
+    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g",
                 weights->beta, weights->gamma, weights->delta, options.ema_lambda,
                 experiment->bias_amplitude, model_name, experiment->p_active, experiment->p_idle,
                 experiment->e_active, experiment->e_idle, experiment->deadline_k,
                 experiment->graph_deadline) < 0) {
+        io = SCHED_ERR_IO;
+    }
+    const double conditions[] = {experiment->ccr, experiment->comm_latency,
+                                 experiment->comm_bandwidth};
+    for (size_t i = 0; i < sizeof conditions / sizeof conditions[0]; i++) {
+        if (fputc(',', meta) == EOF ||
+            (isfinite(conditions[i]) && fprintf(meta, "%.17g", conditions[i]) < 0)) {
+            io = SCHED_ERR_IO;
+        }
+    }
+    if (fputc('\n', meta) == EOF) {
         io = SCHED_ERR_IO;
     }
     run_trace_free(&trace);
@@ -249,7 +261,8 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
                 (position == 0 &&
                  (csv_write_headers(&files) != SCHED_OK ||
                   fputs("run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude,"
-                        "model,p_active,p_idle,e_active,e_idle,deadline_k,graph_deadline\n",
+                        "model,p_active,p_idle,e_active,e_idle,deadline_k,graph_deadline,"
+                        "ccr,comm_latency,comm_bandwidth\n",
                         streams[SETTINGS]) == EOF))) {
                 rc = -1;
             }
@@ -296,11 +309,13 @@ int main(int argc, char **argv)
         workload_free();
         return rc == 0 ? 0 : 2;
     }
-    if (argc < 9 || argc > 25) {
+    if (argc < 9 || argc > 27) {
         (void)fprintf(stderr,
                       "Usage: %s dag_id prefix seed sigma n_p beta gamma delta "
                       "[--adaptation lambda bias_amplitude] "
-                      "[--network latency bandwidth graph_deadline] [dag_file [n_e]]\n",
+                      "[--network latency bandwidth graph_deadline] [--ccr value] "
+                      "[--deadline-k value] [--power p_active p_idle e_active e_idle] "
+                      "[dag_file [n_e]]\n",
                       argv[0]);
         return 2;
     }
@@ -319,7 +334,8 @@ int main(int argc, char **argv)
         !number(argv[7], &weights.gamma) || !number(argv[8], &weights.delta)) {
         return 2;
     }
-    ExperimentOptions experiment = {0};
+    ExperimentOptions experiment = {
+        .ccr = (double)NAN, .comm_latency = (double)NAN, .comm_bandwidth = (double)NAN};
     int file_arg = 9;
     if (argc > file_arg && strcmp(argv[file_arg], "--adaptation") == 0) {
         if (argc < 12 || !number(argv[10], &experiment.options.ema_lambda) ||
@@ -337,6 +353,12 @@ int main(int argc, char **argv)
             return 2;
         }
         file_arg += 4;
+    }
+    if (argc > file_arg && strcmp(argv[file_arg], "--ccr") == 0) {
+        if (argc < file_arg + 3 || !number(argv[file_arg + 1], &experiment.ccr)) {
+            return 2;
+        }
+        file_arg += 2;
     }
     if (argc > file_arg && strcmp(argv[file_arg], "--deadline-k") == 0) {
         if (argc < file_arg + 3 || !number(argv[file_arg + 1], &params.deadline_k) ||
@@ -376,6 +398,10 @@ int main(int argc, char **argv)
     int e_cores = n_e < 0 ? cores - (int)n_p : (int)n_e;
     experiment.deadline_k = params.deadline_k;
     experiment.graph_deadline = params.graph_deadline;
+    if (argc > file_arg) {
+        experiment.comm_latency = params.latency;
+        experiment.comm_bandwidth = params.bandwidth;
+    }
 #ifdef SCHED_EXPERIMENT_USE_B
     ModelParams power = sched_model_default((int)n_p);
     experiment.p_active = params.custom_power ? params.p_active : power.p.active;

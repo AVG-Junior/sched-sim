@@ -20,6 +20,7 @@ def run(script, *args, success=True):
                             capture_output=True, text=True, check=False)
     if (result.returncode == 0) != success:
         raise AssertionError(result.stdout + result.stderr)
+    return result
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -182,7 +183,8 @@ with tempfile.TemporaryDirectory() as tmp:
         trial_dir = root / "per-graph"
         args = ["batch.py", "--build", BUILD, "--dag", graph, second, "--out", trial_dir,
                 "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds,
-                "--deadline-k", 2, "--sigmas", 0, "--no-viewer"]
+                "--deadline-k", 2, "--ccr", 1, "--comm-latency", 3, "--comm-bandwidth", 2,
+                "--sigmas", 0, "--no-viewer"]
         if model == "module-b":
             args.extend(["--power", 10, 2, 7, 3])
         run(*args)
@@ -206,6 +208,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert abs(float(core["energy_idle"]) -
                                power * (float(trial["makespan"]) - float(core["busy"]))) < 0.01
         assert all(float(m["deadline_k"]) == 2 for m in meta.values())
+        assert all((float(m["ccr"]), float(m["comm_latency"]), float(m["comm_bandwidth"]))
+                   == (1, 3, 2) for m in meta.values())
         deadlines = {}
         for task in read(trial_dir / "tasks.csv"):
             trial = trials[task["run_id"]]
@@ -222,7 +226,8 @@ with tempfile.TemporaryDirectory() as tmp:
         other_trial = root / "other-settings"
         other_args = ["batch.py", "--build", BUILD, "--dag", graph, second, "--out", other_trial,
                       "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds,
-                      "--deadline-k", 3, "--sigmas", 0, "--no-viewer"]
+                      "--deadline-k", 3, "--ccr", 1, "--comm-latency", 3, "--comm-bandwidth", 2,
+                      "--sigmas", 0, "--no-viewer"]
         if model == "module-b":
             other_args.extend(["--power", 11, 4, 8, 5])
         run(*other_args)
@@ -231,6 +236,7 @@ with tempfile.TemporaryDirectory() as tmp:
             power_trial = root / "other-power"
             run("batch.py", "--build", BUILD, "--dag", graph, second, "--out", power_trial,
                 "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds, "--deadline-k", 2,
+                "--ccr", 1, "--comm-latency", 3, "--comm-bandwidth", 2,
                 "--sigmas", 0, "--no-viewer", "--power", 11, 4, 8, 5)
             inputs.append(power_trial)
         combined = root / "combined"
@@ -252,6 +258,76 @@ with tempfile.TemporaryDirectory() as tmp:
         if model == "module-b":
             assert {(float(r["deadline_k"]), float(r["p_active"]), float(r["e_active"]))
                     for r in results} == {(2, 10, 7), (2, 11, 8), (3, 11, 8)}
+
+        duplicate_seeds = root / "duplicate-seeds.csv"
+        duplicate_seeds.write_text("dag_id,seed\ntwo-types,11\nother,11\n", encoding="ascii")
+        duplicate_out = root / "duplicate-seed-output"
+        failure = run("batch.py", "--build", BUILD, "--dag", graph, second, "--out", duplicate_out,
+                      "--p-cores", 2, "--e-cores", 4, "--ccr", 1, "--seed-map", duplicate_seeds,
+                      "--sigmas", 0, success=False)
+        assert "same seed" in failure.stderr
+        assert not duplicate_out.exists()
+
+        condition_inputs = []
+        # Each pair differs in one condition while using the same graphs and seeds.
+        for index, (ccr, latency, bandwidth, deadline) in enumerate(
+                ((1, 3, 2, 20), (10, 3, 2, 20), (1, 4, 2, 20),
+                 (1, 3, 3, 20), (1, 3, 2, 30))):
+            destination = root / f"condition-{index}"
+            run("batch.py", "--build", BUILD, "--dag", graph, second, "--out", destination,
+                "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds, "--ccr", ccr,
+                "--comm-latency", latency, "--comm-bandwidth", bandwidth,
+                "--graph-deadline", deadline, "--sigmas", 0, "--no-viewer")
+            condition_inputs.append(destination)
+        condition_data = root / "condition-data"
+        condition_data.mkdir()
+        for filename in ("runs.csv", "tasks.csv", "cores.csv", "transfers.csv", "settings.csv"):
+            rows = [row for source in condition_inputs for row in read(source / filename)]
+            with (condition_inputs[0] / filename).open(encoding="utf-8", newline="") as file:
+                fields = csv.DictReader(file).fieldnames
+            with (condition_data / filename).open("w", encoding="utf-8", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+        condition_report = root / "condition-report"
+        run("analyze.py", condition_data, "--out", condition_report)
+        condition_rows = [r for r in read(condition_report / "summary_across_dags.csv")
+                          if r["policy"] == "dynamic-eft"]
+        assert {(float(r["ccr"]), float(r["comm_latency"]), float(r["comm_bandwidth"]),
+                 float(r["graph_deadline"])) for r in condition_rows} == {
+                     (1, 3, 2, 20), (10, 3, 2, 20), (1, 4, 2, 20),
+                     (1, 3, 3, 20), (1, 3, 2, 30)}
+        assert all(r["graphs"] == "2" for r in condition_rows)
+        assert all(r["baseline_run_id"] for r in read(condition_report / "paired.csv"))
+        indexed = {(r["ccr"], r["comm_latency"], r["comm_bandwidth"], r["graph_deadline"]): r
+                   for r in condition_rows}
+        for source in condition_inputs:
+            separate = next(r for r in read(source / "summary_across_dags.csv")
+                            if r["policy"] == "dynamic-eft")
+            key = tuple(separate[field] for field in
+                        ("ccr", "comm_latency", "comm_bandwidth", "graph_deadline"))
+            for field in ("mean_makespan", "sd_makespan", "mean_speedup", "mean_energy_total"):
+                assert indexed[key][field] == separate[field]
+
+        # A second batch with the same lambda=0 trials must fail analysis even
+        # though it has distinct run_id and case_id values.
+        repeated = root / "repeated"
+        run("batch.py", "--build", BUILD, "--dag", graph, second, "--out", repeated,
+            "--p-cores", 2, "--e-cores", 4, "--seed-map", seeds, "--ccr", 1,
+            "--comm-latency", 3, "--comm-bandwidth", 2,
+            "--graph-deadline", 20, "--sigmas", 0, "--ema-lambdas", 0.2, "--no-viewer")
+        duplicate_data = root / "duplicate-trials"
+        duplicate_data.mkdir()
+        for filename in ("runs.csv", "tasks.csv", "cores.csv", "transfers.csv", "settings.csv"):
+            rows = read(condition_inputs[0] / filename) + read(repeated / filename)
+            with (condition_inputs[0] / filename).open(encoding="utf-8", newline="") as file:
+                fields = csv.DictReader(file).fieldnames
+            with (duplicate_data / filename).open("w", encoding="utf-8", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+        failure = run("analyze.py", duplicate_data, "--out", root / "duplicate-report", success=False)
+        assert "duplicate trial" in failure.stderr
 
         no_e = root / "missing-e"
         run("batch.py", "--build", BUILD, "--dag", graph, "--out", no_e,
@@ -311,7 +387,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (preserved / "manifest.json").is_file() and len(read(preserved / "runs.csv")) == 18
 
     legacy = root / "legacy"
-    run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)
+    legacy_result = run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)
+    assert "warning: unknown ccr, comm_latency, comm_bandwidth" in legacy_result.stderr
     old = read(legacy / "summary.csv")
     assert sum(int(r["failures"]) for r in old) == 1
     assert all(r["mean_offline_plan_us"] == r["mean_total_sched_us"] == "" for r in old)
