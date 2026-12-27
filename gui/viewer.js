@@ -13,7 +13,8 @@
     "task core dispatch start finish planned_start planned_finish ready data_ready lft miss busy wait idle " +
     "src dst src_core dst_core bytes arrive offline_plan_us").split(" "));
   const names = {"static-heft":"HEFT", "static-peft":"PEFT", "static-cpop":"CPOP", "round-robin":"Round Robin",
-    "dynamic-eft":"Dynamic EFT", "dynamic-eft-wait":"Dynamic EFT · Wait", weighted:"Weighted"};
+    "dynamic-eft":"Dynamic EFT", "dynamic-eft-wait":"Dynamic EFT · Wait",
+    "dynamic-peft":"Dynamic PEFT", "dynamic-peft-wait":"Dynamic PEFT · Wait", weighted:"Weighted"};
   const fmt = x => x == null ? "—" : x.toLocaleString("en-US", {maximumFractionDigits:3});
   const us = x => x == null ? "—" : fmt(x) + " μs";
   const label = r => (names[r.policy] || r.policy) + (r.variant ? " · " + r.variant : "");
@@ -155,14 +156,18 @@
     if (r.policy === "weighted" && meta?.beta != null) {
       $("metadata").textContent += "　·　β " + meta.beta + "　γ " + meta.gamma + "　δ " + meta.delta;
     }
+    if (meta?.ema_lambda != null && meta?.bias_amplitude != null) {
+      $("metadata").textContent += "　·　λ " + meta.ema_lambda + "　·　bias ±" + meta.bias_amplitude;
+    }
     $("failed").hidden = r.rc === 0;
     $("success").hidden = r.rc !== 0;
     if (r.rc !== 0) { $("failed").textContent = "此實驗執行失敗（rc = " + r.rc + "），沒有排程時間軸。"; return; }
     const offline = current.settings?.offline_plan_us;
     const planned = current.tasks.some(t => t.planned_start != null);
-    const isStatic = planned || offline != null || r.policy.startsWith("static-");
-    const total = r.sched_time_us == null || (isStatic && offline == null) ? null :
-        r.sched_time_us + (isStatic ? offline : 0);
+    const needsPlan = planned || offline != null || r.policy.startsWith("static-") ||
+        r.policy.startsWith("dynamic-peft");
+    const total = r.sched_time_us == null || (needsPlan && offline == null) ? null :
+        r.sched_time_us + (offline ?? 0);
     const metrics = [["Makespan",r.makespan,"μs"],["排程總耗時",total,"μs"],
       ["運算能耗",r.energy_dynamic,""],["跨核心相依邊",r.cross_core_edges,"條"]];
     $("metrics").replaceChildren(...metrics.map(([key,val,unit]) => {
@@ -170,10 +175,11 @@
       box.append(el("span",key),el("strong",fmt(val)),el("em",val == null ? "" : unit));
       return box;
     }));
-    keyValues("timing",[["離線建表",isStatic ? us(offline) : "不適用"],["引擎排程決策",us(r.sched_time_us)],
+    keyValues("timing",[["離線建表",needsPlan ? us(offline) : "不適用"],["引擎排程決策",us(r.sched_time_us)],
       ["合計",us(total)]]);
-    table("core-table",["核心","運算","等待","閒置"],current.cores.map(c =>
-      [c.kind+" · "+c.core,fmt(c.busy),fmt(c.wait),fmt(c.idle)]),"沒有核心");
+    table("core-table",["核心","運算","等待","閒置","等待＋閒置"],current.cores.map(c =>
+      [c.kind+" · "+c.core,fmt(c.busy),fmt(c.wait),fmt(c.idle),
+        fmt(c.wait == null || c.idle == null ? null : c.wait + c.idle)]),"沒有核心");
     const options = document.createDocumentFragment();
     for (const t of current.tasks) { const o = el("option","Task " + t.task); o.value=t.task; options.append(o); }
     $("task").replaceChildren(options);
@@ -226,6 +232,13 @@
       $("gantt-title").textContent = label(current.run) + " · " + us(current.run.makespan);
       $("comparison-title").textContent = label(comparison.run) + " · " + us(comparison.run.makespan);
       $("comparison-delta").textContent = "Makespan（右 − 左） " + (delta > 0 ? "+" : "") + us(delta);
+      const nonCompute = rec => rec.cores.every(c => c.wait != null && c.idle != null) ?
+        rec.cores.reduce((sum,c) => sum + c.wait + c.idle,0) : null;
+      const left = nonCompute(current), right = nonCompute(comparison);
+      if (left != null && right != null) {
+        const diff = right-left;
+        $("comparison-delta").textContent += "　·　等待＋閒置（右 − 左） " + (diff > 0 ? "+" : "") + us(diff);
+      }
       drawChart(comparison,$("gantt-compare"),end,showPlan);
     } else {
       $("gantt-compare").replaceChildren();

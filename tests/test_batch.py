@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     settings = {r["run_id"]: r for r in read(data / "settings.csv")}
     pairs = read(data / "paired.csv")
     tasks = read(data / "tasks.csv")
-    assert len(runs) == len(pairs) == 32 and runs.keys() == settings.keys()
+    assert len(runs) == len(pairs) == 52 and runs.keys() == settings.keys()
     for pair in pairs:
         r = runs[pair["run_id"]]
         m = settings[r["run_id"]]
@@ -38,10 +38,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert r["seed"] == ref["seed"] and r["sigma"] == ref["sigma"]
         assert m["case_id"] == settings[ref["run_id"]]["case_id"]
         assert float(pair["delta_makespan_us"]) == float(r["makespan"]) - float(ref["makespan"])
+        assert math.isfinite(float(pair["non_compute_us"]))
         offline = 0
-        if r["policy"].startswith("static-"):
+        if r["policy"].startswith(("static-", "dynamic-peft")):
             offline = float(m["offline_plan_us"])
             assert math.isfinite(offline) and offline >= 0
+        else:
+            assert m["offline_plan_us"] == ""
+        if r["policy"].startswith("dynamic-peft"):
+            wait = r["policy"] == "dynamic-peft-wait"
+            assert ref["policy"] == ("dynamic-eft-wait" if wait else "dynamic-eft")
+            if float(r["sigma"]) == 0:
+                assert float(r["makespan"]) == (85 if wait else 95)
+        if r["variant"] == "not-before":
+            assert ref["policy"] == r["policy"] and ref["variant"] == ""
+            assert pair["delta_non_compute_us"]
+        if r["policy"].startswith("static-"):
             if float(r["sigma"]) == 0:
                 assert float(r["makespan"]) == {"static-heft": 80, "static-peft": 85,
                                                "static-cpop": 86}[r["policy"]]
@@ -53,12 +65,44 @@ with tempfile.TemporaryDirectory() as tmp:
                 if float(r["sigma"]) == 0:
                     assert start == float(task["start"])
                     assert finish == float(task["finish"])
-        else:
-            assert m["offline_plan_us"] == ""
         assert math.isclose(float(pair["total_sched_us"]), offline + float(r["sched_time_us"]))
     assert all(r["successes"] == r["pairs"] == "2" for r in read(data / "summary.csv"))
     assert 'id="dataset"' in (data / "viewer.html").read_text(encoding="utf-8")
     run("batch.py", "--build", BUILD, "--out", data, success=False)
+
+    adaptive = root / "adaptation"
+    run("batch.py", "--build", BUILD, "--out", adaptive, "--seeds", 1, "--sigmas", 0,
+        "--ema-lambdas", 0.2, "--bias-amplitudes", 0, 0.4)
+    adaptive_runs = {r["run_id"]: r for r in read(adaptive / "runs.csv")}
+    adaptive_meta = {m["run_id"]: m for m in read(adaptive / "settings.csv")}
+    adaptive_pairs = {p["run_id"]: p for p in read(adaptive / "paired.csv")}
+    assert len(adaptive_runs) == len(adaptive_pairs) == 52
+    for rid, trial in adaptive_runs.items():
+        meta = adaptive_meta[rid]
+        assert trial["rc"] == "0"
+        if float(meta["ema_lambda"]) > 0:
+            control = adaptive_pairs[rid]["ema_control_run_id"]
+            assert float(adaptive_meta[control]["ema_lambda"]) == 0
+            assert adaptive_meta[control]["bias_amplitude"] == meta["bias_amplitude"]
+            assert (adaptive_runs[control]["policy"], adaptive_runs[control]["variant"]) == (
+                trial["policy"], trial["variant"])
+    biases = {}
+    ema_changed = False
+    for task in read(adaptive / "tasks.csv"):
+        rid = task["run_id"]
+        meta = adaptive_meta[rid]
+        if adaptive_runs[rid]["variant"] == "not-before":
+            assert float(task["start"]) >= float(task["planned_start"])
+            assert float(task["dispatch"]) >= float(task["planned_start"])
+        bias = float(task["bias"])
+        amp = float(meta["bias_amplitude"])
+        kind = int(task["core"]) < int(adaptive_runs[rid]["n_p"])
+        key = (amp, task["type"], kind)
+        assert 1 - amp <= bias <= 1 + amp
+        assert bias == biases.setdefault(key, bias)
+        if float(meta["ema_lambda"]) > 0 and amp > 0 and task["est_ema"] != task["est"]:
+            ema_changed = True
+    assert ema_changed
 
     if (BUILD / "experiments/sched_file_worker").is_file():
         graph = root / "two-types.dag"
@@ -68,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
         run("batch.py", "--build", BUILD, "--dag", graph, "--out", six,
             "--p-cores", 2, "--e-cores", 4, "--seeds", 1, "--sigmas", 0)
         file_runs = read(six / "runs.csv")
-        assert len(file_runs) == 8
+        assert len(file_runs) == 13
         assert all((r["n_p"], r["n_e"], r["rc"]) == ("2", "4", "0") for r in file_runs)
         rr = next(r for r in file_runs if r["policy"] == "round-robin")
         durations = {int(t["core"]): float(t["finish"]) - float(t["start"])

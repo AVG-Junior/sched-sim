@@ -12,7 +12,7 @@ from pathlib import Path
 
 GUI = Path(__file__).resolve().parents[1] / "gui"
 TABLES = ("runs", "tasks", "cores", "transfers")
-CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta")
+CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta", "bias_amplitude", "ema_lambda")
 GROUP = (*CONDITIONS, "policy", "variant")
 
 
@@ -57,6 +57,15 @@ def avg(items):
     return statistics.fmean(present) if present else None
 
 
+def baseline_for(run):
+    if run["policy"].startswith("static-") and run["variant"] == "not-before":
+        return run["policy"], ""
+    if run["policy"] in ("dynamic-eft-wait", "dynamic-peft-wait") or (
+            run["policy"] == "weighted" and run["variant"].startswith("wait")):
+        return "dynamic-eft-wait", ""
+    return "dynamic-eft", ""
+
+
 def write_csv(path, data, fields):
     with path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fields)
@@ -99,6 +108,7 @@ def report(source, output):
         if set(settings) != set(runs):
             raise ValueError("settings.csv is missing run IDs")
     deadlines = Counter()
+    non_compute = defaultdict(list)
     planned_runs = set()
     for name, columns, size_key in (("tasks", ("task", "lft", "planned_start"), "v"), ("cores", ("core",), None),
                                     ("transfers", ("src", "dst"), "e")):
@@ -112,6 +122,9 @@ def report(source, output):
                 deadlines[rid] += 1
             if name == "tasks" and detail["planned_start"] != "":
                 planned_runs.add(rid)
+            if name == "cores":
+                wait, idle = number(detail, "wait"), number(detail, "idle")
+                non_compute[rid].append(None if wait is None or idle is None else wait + idle)
         for rid, run in runs.items():
             if run["rc"] != "0":
                 continue
@@ -121,15 +134,23 @@ def report(source, output):
 
     groups = defaultdict(list)
     references = defaultdict(list)
+    ema_controls = defaultdict(list)
     for rid, run in runs.items():
         meta = settings.get(rid, {})
-        run.update({k: meta.get(k, "") for k in ("beta", "gamma", "delta", "case_id")})
+        fields = ("beta", "gamma", "delta", "bias_amplitude", "ema_lambda", "case_id")
+        run.update({k: meta.get(k, "") for k in fields})
         group = tuple(run[k] for k in GROUP)
         # Older four-file datasets lack case_id. Only use an unambiguous baseline.
         run["pair_key"] = (*group[:len(CONDITIONS)], run["seed"], run["case_id"])
         groups[group].append(run)
-        if run["policy"] in ("dynamic-eft", "dynamic-eft-wait") and not run["variant"]:
-            references[run["pair_key"], run["policy"]].append(run)
+        references[run["pair_key"], run["policy"], run["variant"]].append(run)
+        run["ema_key"] = (*group[:len(CONDITIONS) - 1], run["seed"], run["policy"], run["variant"])
+        if run["ema_lambda"] and float(run["ema_lambda"]) == 0:
+            ema_controls[run["ema_key"]].append(run)
+
+    def non_compute_total(rid):
+        times = non_compute[rid]
+        return None if not times or None in times else math.fsum(times)
 
     paired = []
     summary = []
@@ -144,22 +165,24 @@ def report(source, output):
             if span is None:
                 raise ValueError(f"{rid}: missing makespan")
             online = number(run, "sched_time_us")
-            static = run["policy"].startswith("static-") or rid in planned_runs or bool(meta.get("offline_plan_us"))
-            offline = number(meta, "offline_plan_us") if static else None
-            total = None if online is None or (static and offline is None) else online + (offline or 0)
+            needs_plan = (run["policy"].startswith(("static-", "dynamic-peft")) or rid in planned_runs
+                          or bool(meta.get("offline_plan_us")))
+            offline = number(meta, "offline_plan_us") if needs_plan else None
+            total = None if online is None or (needs_plan and offline is None) else online + (offline or 0)
+            non_compute_us = non_compute_total(rid)
             for name, value in (("makespan", span), ("offline_plan_us", offline),
-                                ("online_sched_us", online), ("total_sched_us", total)):
+                                ("online_sched_us", online), ("total_sched_us", total),
+                                ("non_compute_us", non_compute_us)):
                 metrics[name].append(value)
             for field in ("energy_dynamic", "cross_core_edges", "transfer_volume"):
                 metrics[field].append(number(run, field))
             if deadlines[rid]:
                 miss += int(run["task_deadline_miss"])
                 eligible += deadlines[rid]
-            baseline = "dynamic-eft-wait" if (run["policy"] == "dynamic-eft-wait" or
-                       (run["policy"] == "weighted" and run["variant"].startswith("wait"))) else "dynamic-eft"
-            matches = references[run["pair_key"], baseline]
+            baseline, baseline_variant = baseline_for(run)
+            matches = references[run["pair_key"], baseline, baseline_variant]
             reference = matches[0] if len(matches) == 1 and matches[0]["rc"] == "0" else None
-            delta = speedup = None
+            delta = speedup = delta_non_compute = None
             if reference:
                 base = number(reference, "makespan")
                 delta = span - base
@@ -168,22 +191,36 @@ def report(source, output):
                 ties += delta == 0
                 losses += delta > 0
                 metrics["speedup"].append(speedup)
-            paired.append(dict(run_id=rid, baseline=baseline, baseline_run_id=reference["run_id"] if reference else "",
+                reference_non_compute = non_compute_total(reference["run_id"])
+                if non_compute_us is not None and reference_non_compute is not None:
+                    delta_non_compute = non_compute_us - reference_non_compute
+            controls = ema_controls[run["ema_key"]]
+            ema_control = (controls[0] if run["ema_lambda"] and float(run["ema_lambda"]) > 0
+                           and len(controls) == 1 and controls[0]["rc"] == "0" else None)
+            ema_delta = span - number(ema_control, "makespan") if ema_control else None
+            metrics["ema_delta_makespan_us"].append(ema_delta)
+            paired.append(dict(run_id=rid, baseline=baseline, baseline_variant=baseline_variant,
+                               baseline_run_id=reference["run_id"] if reference else "",
                                delta_makespan_us=delta, speedup=speedup, offline_plan_us=offline,
-                               online_sched_us=online, total_sched_us=total))
+                               online_sched_us=online, total_sched_us=total, non_compute_us=non_compute_us,
+                               delta_non_compute_us=delta_non_compute,
+                               ema_control_run_id=ema_control["run_id"] if ema_control else "",
+                               ema_delta_makespan_us=ema_delta))
         result = dict(zip(GROUP, group))
         result.update(attempts=len(members), successes=len(ok), failures=len(members)-len(ok),
                       pairs=wins+ties+losses, wins=wins, ties=ties, losses=losses)
         for field in ("makespan", "speedup", "energy_dynamic", "cross_core_edges", "transfer_volume",
-                      "offline_plan_us", "online_sched_us", "total_sched_us"):
+                      "offline_plan_us", "online_sched_us", "total_sched_us", "non_compute_us",
+                      "ema_delta_makespan_us"):
             result["mean_" + field] = avg(metrics[field])
         result["total_sched_samples"] = sum(value is not None for value in metrics["total_sched_us"])
         result["sd_makespan"] = statistics.stdev(metrics["makespan"]) if len(ok) > 1 else None
         result["task_miss_rate"] = miss / eligible if eligible else None
         summary.append(result)
     write_csv(output / "summary.csv", summary, summary[0].keys())
-    write_csv(output / "paired.csv", paired, ("run_id", "baseline", "baseline_run_id", "delta_makespan_us",
-              "speedup", "offline_plan_us", "online_sched_us", "total_sched_us"))
+    write_csv(output / "paired.csv", paired, ("run_id", "baseline", "baseline_variant", "baseline_run_id",
+              "delta_makespan_us", "speedup", "offline_plan_us", "online_sched_us", "total_sched_us",
+              "non_compute_us", "delta_non_compute_us", "ema_control_run_id", "ema_delta_makespan_us"))
     export_viewer(source, output / "viewer.html")
     return len(runs), sum(row["rc"] != "0" for row in runs.values())
 

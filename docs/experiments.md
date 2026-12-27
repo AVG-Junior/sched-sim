@@ -10,7 +10,7 @@ cmake --build build -j
 python3 experiments/batch.py --build build --out build/report
 ```
 
-預設用論文的 10 任務、3 核心範例，交叉執行 5 個 seed、3 個 σ（0、0.3、0.8），以及 HEFT、PEFT、CPOP、Round Robin、EFT、EFT-wait、weighted-idle、weighted-wait。同一組 8 個策略共用 DAG、核心設定、seed 及雜訊設定。每組依 seed 輪替第一個執行的策略，所有量測循序執行。預設實驗使用原始預估值，λ = 0、bias = 1。fixture 的任務 deadline 與單位運算功率是測試設定。
+預設用論文的 10 任務、3 核心範例，交叉執行 5 個 seed 與 3 個 σ（0、0.3、0.8）。每組有 13 種排程設定，包括 HEFT、PEFT、CPOP 各自的 eager 與 `not-before` 版本，以及 Round Robin、EFT、EFT-wait、動態 PEFT、動態 PEFT-wait、weighted-idle、weighted-wait。每組依 seed 輪替第一個執行的策略，所有量測循序執行。預設 λ = 0、bias = 1。fixture 的任務 deadline 與單位運算功率是測試設定。
 
 每次執行指定一個新的輸出目錄。批次工具會先在暫存目錄跑完並產生報表，再一次發布結果。模擬器回報失敗時保留該筆 rc，基礎輸出或分析失敗則不發布半成品。
 
@@ -20,7 +20,15 @@ python3 experiments/batch.py --build build --out build/weight-sweep \
   --weights 0 0 0 --weights 2 1 0.5
 ```
 
-三個權重依序為 β、γ、δ。每一組權重都會重跑八個策略，settings.csv 的權重欄位標記這組實驗條件，只有 weighted 使用這些數值。manifest.json 記錄工作負載與掃描軸。
+三個權重依序為 β、γ、δ。每一組權重都會重跑 13 種排程設定，settings.csv 的權重欄位標記這組實驗條件，只有 weighted 使用這些數值。manifest.json 記錄工作負載與掃描軸。
+
+```sh
+python3 experiments/batch.py --build build --out build/adaptation-sweep \
+  --seeds 11 12 13 --sigmas 0 0.3 0.8 \
+  --ema-lambdas 0 0.2 --bias-amplitudes 0 0.2 0.4
+```
+
+每個策略共用同一組任務類型 × P/E 的 bias，分別在 `1 ± amplitude` 內均勻抽樣。bias 使用獨立於執行雜訊的亂數流，並在不同 λ、σ、幅度間保留相同的亂數樣本。幅度為 0 時所有因子為 1。EMA 掃描一律包含 λ = 0 的對照。EMA 在引擎內仍依任務類型與實體核心更新。
 
 ### 讀取 A 的 .dag 檔
 
@@ -52,14 +60,14 @@ HEFT、PEFT、CPOP 建表成功後都回傳同一種 `StaticPlan`。C 可從同�
 
 呼叫端負責保留 plan。現有模擬將 `&plan.table` 傳給 `Config.table`，匯出時將兩個時間陣列傳給 `CsvRunInfo.planned_start`／`planned_finish`。模擬和匯出都結束後，才呼叫 `sched_static_free(&plan)`。C 可以唯讀借用陣列，無須複製，也不需經過 CSV。
 
-「不得早於計畫開始」模式：把同一份 plan 的 `planned_start` 傳給 `RunOptions.not_before`，用 `run_with()` 執行。下界套用到**實際開始運算**，任務仍須等核心可用、前驅資料到齊；核心不會提前保留。沒有設定時，`Config.table` 只決定核心與順序，計畫時間僅用於記錄與顯示。批次工具尚未使用此模式。
+批次工具的 `not-before` 版本將 `planned_start` 傳給 `RunOptions.not_before`。任務仍須等核心可用、前驅資料到齊，核心在計畫時間前保持閒置。eager 版本的 `Config.table` 提供核心與順序，計畫時間用於記錄與顯示。
 
 ## 量測與報表
 
-- **settings.csv** 以 `run_id` 接到引擎四份 CSV。`case_id` 識別同次配對試驗，`offline_plan_us` 是 HEFT／PEFT／CPOP 呼叫建表函式的單調牆鐘時間，包含本次配置、演算法與暫存記憶體釋放。HEFT 讀取上游已算好的 rank_u；PEFT 的 OCT 計算在建表時間內。讀圖、預先計算 rank_u、輸出 CSV 和模擬執行都在建表計時區間之外。動態策略的此欄留空。
-- **paired.csv** 每個成功 run 一列。總排程耗時 = 離線建表 + 引擎線上決策耗時（runs.csv 的 `sched_time_us`）；動態策略只計線上決策。這是實際耗時，和模擬時間軸的 makespan 各自獨立。舊資料的靜態建表耗時缺失時，總耗時留空。
-- **summary.csv** 依 DAG、σ、P/E 數、成本權重、策略與 variant 分組，跨 seed 統計。列出嘗試、成功、失敗筆數，makespan 平均與樣本標準差、排程耗時、運算能耗、跨核邊及傳輸量。任務逾期率分母只計成功 run 中有 deadline 的任務。缺值與失敗 run 不計入平均，`total_sched_samples` 是具有完整耗時的樣本數。
-- **配對比較** 在同一 DAG、核心組態、seed、σ 與實驗條件下，以 dynamic-eft 為基準，weighted-wait 與 EFT-wait 則以 dynamic-eft-wait 為基準。`delta_makespan_us` = 策略 − 基準，負值代表較快。`speedup` = 基準 / 策略，大於 1 代表較快。勝、平、負根據 CSV 精度的 makespan；找不到唯一且成功的對照時，保留該筆策略結果並留空配對欄位。舊資料沒有 case_id 時，分析者須確認配對 run 使用相同工作負載與模型設定。
+- **settings.csv** 以 `run_id` 對應引擎 CSV，`case_id` 識別同次策略配對。另記錄 EMA 的 λ、bias 幅度及 `offline_plan_us`。靜態策略計整份排程建表時間，兩種動態 PEFT 則各自在 run 前建一次 OCT，只計 OCT 建表時間。HEFT 使用上游算好的 rank_u。讀圖、rank_u 前處理、CSV 輸出和模擬執行都在建表計時區間之外。
+- **paired.csv** 每個成功 run 一列。總排程耗時為離線建表加上引擎線上決策耗時（`sched_time_us`）。純線上策略只計後者。需要建表但耗時缺失時，總耗時留空。`non_compute_us` 是所有核心的等資料與閒置時間總和，`delta_non_compute_us` 以相同方式扣掉對照組。比較 eager 與 `not-before` 時用這個合計。
+- **summary.csv** 依 DAG、σ、P/E 數、成本權重、λ、bias 幅度、策略與 variant 分組，跨 seed 統計。任務逾期率分母只計成功 run 中有 deadline 的任務，`total_sched_samples` 是具有完整排程耗時的樣本數。
+- **配對比較** 動態 PEFT 與 EFT 配對。動態 PEFT-wait、weighted-wait 和 EFT-wait 使用 EFT-wait 為對照。各靜態策略的 `not-before` 版本使用自己的 eager 版本為對照。開啟 EMA 時，另用 `ema_control_run_id` 記錄同策略、同 variant、同 seed、同 bias 幅度與其餘相同條件下的 λ = 0 run。`delta_makespan_us` 與 `ema_delta_makespan_us` 都是策略減對照。`speedup` 是對照除以策略。找不到唯一且成功的對照時，配對欄位留空。
 
 既有引擎 CSV 也能獨立產生報表：
 

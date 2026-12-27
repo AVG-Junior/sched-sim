@@ -22,6 +22,10 @@ def main():
     parser.add_argument("--p-cores", type=int, nargs="+", default=[1], help="leading P columns; remaining columns are E")
     parser.add_argument("--e-cores", type=int, help="explicit E-core count for .dag inputs")
     parser.add_argument("--weights", action="append", nargs=3, type=float, metavar=("BETA", "GAMMA", "DELTA"))
+    parser.add_argument("--ema-lambdas", type=float, nargs="+", default=[0.0],
+                        help="EMA smoothing factors; the sweep always includes zero")
+    parser.add_argument("--bias-amplitudes", type=float, nargs="+", default=[0.0],
+                        help="bias factors are sampled uniformly from 1 ± amplitude")
     args = parser.parse_args()
     if args.e_cores is not None and (not args.dag or args.e_cores < 0):
         parser.error("--e-cores requires --dag and a nonnegative count")
@@ -30,7 +34,9 @@ def main():
         parser.error("seeds must be uint64 and core counts must be nonnegative")
     if any(not math.isfinite(x) or x < 0 for x in [*args.sigmas, *itertools.chain.from_iterable(weights)]):
         parser.error("sigma and weights must be finite and nonnegative")
-    for values in (args.seeds, args.sigmas, args.p_cores, weights):
+    if any(not 0 <= x <= 1 for x in args.ema_lambdas) or any(not 0 <= x < 1 for x in args.bias_amplitudes):
+        parser.error("EMA lambda must be in [0,1] and bias amplitude must be in [0,1)")
+    for values in (args.seeds, args.sigmas, args.p_cores, weights, args.ema_lambdas, args.bias_amplitudes):
         if len(set(values)) != len(values):
             parser.error("duplicate values on a sweep axis")
     name = "sched_file_worker" if args.dag else "sched_paper_worker"
@@ -53,14 +59,18 @@ def main():
             graphs[label] = file
             inputs[label] = {"source": str(file), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
     batch_id = uuid.uuid4().hex
+    ema_lambdas = args.ema_lambdas if 0 in args.ema_lambdas else [0.0, *args.ema_lambdas]
     manifest = {"batch_id": batch_id, "inputs": inputs, "worker": name, "seeds": args.seeds, "sigmas": args.sigmas,
                 "p_cores": args.p_cores, "e_cores": args.e_cores, "weights": weights,
-                "ema_lambda": 0, "bias": 1}
+                "ema_lambdas": ema_lambdas, "bias_amplitudes": args.bias_amplitudes,
+                "bias_model": "uniform by task type and P/E core type, seeded independently of noise"}
     try:
         with new_output(args.out) as output:
-            combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights)
-            for i, (label, seed, sigma, n_p, weight) in enumerate(combinations, 1):
-                command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p), *map(str, weight)]
+            combinations = itertools.product(graphs, args.seeds, args.sigmas, args.p_cores, weights,
+                                             ema_lambdas, args.bias_amplitudes)
+            for i, (label, seed, sigma, n_p, weight, ema_lambda, bias) in enumerate(combinations, 1):
+                command = [str(worker), label, f"{batch_id}-case{i:06d}", str(seed), str(sigma), str(n_p),
+                           *map(str, weight), "--adaptation", str(ema_lambda), str(bias)]
                 if graphs[label]:
                     command.append(str(graphs[label]))
                     if args.e_cores is not None:
