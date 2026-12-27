@@ -111,7 +111,7 @@ compares the actual export byte for byte.
 `sched_policy_weighted()` (`include/sched_cost.h`) picks the core with the smallest
 weighted cost; the formula is in `src/cost.c`, which module B owns. `run_with()`
 (`include/sched_options.h`) adds a bias of the estimates and the EMA correction,
-for any policy. Formula, comparison rules and open questions: `docs/cost_model.md`.
+for any policy. Formula, comparison rules and proposed parameters: `docs/cost_model.md`.
 
 ## Dynamic PEFT and planned starts (`regression_heft80`, `properties`)
 
