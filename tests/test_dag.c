@@ -332,6 +332,131 @@ static int test_bad_files(void)
     return 0;
 }
 
+/* A NUL byte used to hide the rest of its line and swallow the next one. */
+static int test_nul_byte_rejected(void)
+{
+#define NUL_HEAD "DAG_FORMAT 1.0\nTASKS 2\nCORES 1\nT 0 0 1 -1 1\nT 1 0 1 -1 1\n"
+    static const char in_comment[] = NUL_HEAD "# note\0\nE 0 1 5\n";
+    static const char line_start[] = NUL_HEAD "\0E 0 1 5\n";
+    static const char after_edge[] = NUL_HEAD "E 0 1 5\0 junk\n";
+    static const char at_end[] = NUL_HEAD "E 0 1 5\n\0";
+#undef NUL_HEAD
+    /* sizeof - 1: leave out the terminator the compiler adds, keep our own NUL. */
+    const struct {
+        const char *data;
+        size_t len;
+    } cases[] = {{in_comment, sizeof in_comment - 1},
+                 {line_start, sizeof line_start - 1},
+                 {after_edge, sizeof after_edge - 1},
+                 {at_end, sizeof at_end - 1}};
+    const char *path = "test_tmp_nul.dag";
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+        FILE *fp = fopen(path, "wb");
+        CHECK(fp != NULL);
+        size_t written = fwrite(cases[k].data, 1, cases[k].len, fp);
+        (void)fclose(fp);
+        CHECK(written == cases[k].len);
+        DAGStatus st = DAG_OK;
+        DAG *dag = dag_load_file(path, &st);
+        (void)remove(path);
+        bool loaded = dag != NULL;
+        dag_destroy(dag);
+        CHECK(!loaded);
+        CHECK(st == DAG_ERR_FORMAT);
+    }
+    return 0;
+}
+
+static bool same_bits(double a, double b)
+{
+    return memcmp(&a, &b, sizeof a) == 0;
+}
+
+/* Saving and loading must return exactly the same numbers, not just close ones. */
+static int test_save_load_exact(void)
+{
+    DagHeftRandomConfig cfg = dag_heft_random_config_default();
+    cfg.num_tasks = 60;
+    DAGStatus st = DAG_OK;
+    DAG *a = dag_gen_heft_random(&cfg, &st);
+    CHECK(a != NULL);
+    for (int i = 0; i < a->num_tasks; ++i) {
+        a->nodes[i].deadline = 100.0 / (double)(i + 3);
+    }
+    const char *path = "test_tmp_exact.dag";
+    CHECK(dag_save_file(a, path) == DAG_OK);
+    DAG *b = dag_load_file(path, &st);
+    (void)remove(path);
+    CHECK(b != NULL);
+    CHECK(b->num_tasks == a->num_tasks && b->num_edges == a->num_edges);
+    for (int i = 0; i < a->num_tasks; ++i) {
+        const TaskNode *x = &a->nodes[i];
+        const TaskNode *y = &b->nodes[i];
+        CHECK(same_bits(x->workload, y->workload));
+        CHECK(same_bits(x->deadline, y->deadline));
+        for (int c = 0; c < a->num_core_types; ++c) {
+            CHECK(same_bits(x->exec_cost[c], y->exec_cost[c]));
+        }
+        const AdjEdge *f = y->succ_head;
+        for (const AdjEdge *e = x->succ_head; e != NULL; e = e->next) {
+            CHECK(f != NULL && f->target_id == e->target_id);
+            CHECK(same_bits(e->data_size, f->data_size));
+            f = f->next;
+        }
+        CHECK(f == NULL);
+    }
+    dag_destroy(a);
+    dag_destroy(b);
+    return 0;
+}
+
+/* Chain 0 -> 1 -> 2 plus task 3; every task costs 1. */
+static int test_rank_cleared_on_change(void)
+{
+    const double one = 1.0;
+    const double five = 5.0;
+    DAG *dag = dag_create(4, 1);
+    CHECK(dag != NULL);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(dag_set_task(dag, i, TASK_GENERIC, 1.0, -1.0, &one) == DAG_OK);
+    }
+    CHECK(dag_add_edge(dag, 0, 1, 1.0) == DAG_OK);
+    CHECK(dag_add_edge(dag, 1, 2, 1.0) == DAG_OK);
+    CHECK(dag_compute_rank_u(dag, 1.0) == DAG_OK);
+    CHECK_NEAR(dag->nodes[0].rank_u, 5.0, 1e-9);
+
+    /* Edge 2 -> 3 also changes the rank of ancestors 0 and 1. */
+    CHECK(dag_add_edge(dag, 2, 3, 1.0) == DAG_OK);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!dag->nodes[i].rank_computed);
+    }
+    DAGStatus st = DAG_OK;
+    DagCsr *csr = dag_export_csr(dag, false, 1.0, &st);
+    CHECK(csr != NULL && csr->rank_u == NULL); /* no rank rather than an old one */
+    dag_csr_destroy(csr);
+    csr = dag_export_csr(dag, true, 1.0, &st);
+    CHECK(csr != NULL && csr->rank_u != NULL);
+    CHECK_NEAR(csr->rank_u[0], 7.0, 1e-9);
+    CHECK_NEAR(csr->rank_u[2], 3.0, 1e-9);
+
+    /* Importing adds edges too, but must keep the ranks stored in the CSR. */
+    DAG *copy = dag_import_csr(csr, &st);
+    CHECK(copy != NULL && copy->nodes[0].rank_computed);
+    CHECK_NEAR(copy->nodes[0].rank_u, 7.0, 1e-9);
+    dag_destroy(copy);
+    dag_csr_destroy(csr);
+
+    /* A rejected edge changes nothing; a new cost clears the ranks of ancestors. */
+    CHECK(dag_add_edge(dag, 2, 3, 1.0) == DAG_ERR_DUPLICATE_EDGE);
+    CHECK(dag->nodes[0].rank_computed);
+    CHECK(dag_set_task(dag, 3, TASK_GENERIC, 5.0, -1.0, &five) == DAG_OK);
+    CHECK(!dag->nodes[0].rank_computed);
+    CHECK(dag_compute_rank_u(dag, 1.0) == DAG_OK);
+    CHECK_NEAR(dag->nodes[0].rank_u, 11.0, 1e-9);
+    dag_destroy(dag);
+    return 0;
+}
+
 static int test_random_determinism_and_virtual(void)
 {
     DAGStatus st = DAG_OK;
@@ -652,6 +777,9 @@ int main(void)
     run_test("test_edge_validation_and_cycles", test_edge_validation_and_cycles);
     run_test("test_round_trip_io", test_round_trip_io);
     run_test("test_bad_files", test_bad_files);
+    run_test("test_nul_byte_rejected", test_nul_byte_rejected);
+    run_test("test_save_load_exact", test_save_load_exact);
+    run_test("test_rank_cleared_on_change", test_rank_cleared_on_change);
     run_test("test_random_determinism_and_virtual", test_random_determinism_and_virtual);
     run_test("test_gaussian_and_fft", test_gaussian_and_fft);
     run_test("test_large_scale_10k", test_large_scale_10k);

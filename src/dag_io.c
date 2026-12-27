@@ -15,44 +15,48 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * Read one line of any length. Returns 1 for a line, 0 at end of file, -1 on a read or
+ * allocation error, -2 if the line holds a NUL byte. NUL must be rejected: string
+ * functions stop there, so the rest of the line, or the next one, would be lost silently.
+ */
 static int read_line_dyn(FILE *fp, char **buf, size_t *cap)
 {
-    if (*buf == NULL || *cap == 0) {
-        *cap = 256;
-        *buf = (char *)malloc(*cap);
-        if (*buf == NULL) {
-            return -1;
-        }
-    }
-
     size_t len = 0;
+    bool has_nul = false;
     for (;;) {
-        if (fgets(*buf + len, (int)(*cap - len), fp) == NULL) {
+        if (len + 1 >= *cap) {
+            if (*cap > (SIZE_MAX / 2)) {
+                return -1;
+            }
+            size_t new_cap = (*cap == 0) ? 256 : (*cap) * 2;
+            char *grown = (char *)realloc(*buf, new_cap);
+            if (grown == NULL) {
+                return -1;
+            }
+            *buf = grown;
+            *cap = new_cap;
+        }
+        int ch = getc(fp);
+        if (ch == EOF) {
             if (ferror(fp)) {
                 return -1;
             }
-            return (len > 0) ? 1 : 0;
+            break;
         }
-
-        len += strlen(*buf + len);
-        if (len > 0 && (*buf)[len - 1] == '\n') {
-            return 1;
+        (*buf)[len++] = (char)ch;
+        if (ch == '\0') {
+            has_nul = true;
         }
-        if (feof(fp)) {
-            return 1;
+        if (ch == '\n') {
+            break;
         }
-
-        if (*cap > (SIZE_MAX / 2)) {
-            return -1;
-        }
-        size_t new_cap = (*cap) * 2;
-        char *grown = (char *)realloc(*buf, new_cap);
-        if (grown == NULL) {
-            return -1;
-        }
-        *buf = grown;
-        *cap = new_cap;
     }
+    (*buf)[len] = '\0';
+    if (has_nul) {
+        return -2;
+    }
+    return (len > 0) ? 1 : 0;
 }
 
 static char *trim_whitespace(char *s)
@@ -323,7 +327,7 @@ DAG *dag_load_file(const char *path, DAGStatus *out_status)
     }
 
     if (rc < 0 && status == DAG_OK) {
-        status = DAG_ERR_IO;
+        status = (rc == -2) ? DAG_ERR_FORMAT : DAG_ERR_IO;
     }
     if (status == DAG_OK) {
         if (!has_format || dag == NULL || seen_count != num_tasks) {
@@ -360,6 +364,7 @@ DAGStatus dag_save_file(const DAG *dag, const char *path)
         return DAG_ERR_IO;
     }
 
+    /* %.17g restores every double exactly; %.15g can change the last bits. */
     bool write_ok = true;
     write_ok = write_ok && (fprintf(fp, "DAG_FORMAT 1.0\n") >= 0);
     write_ok = write_ok && (fprintf(fp, "TASKS %d\n", dag->num_tasks) >= 0);
@@ -374,10 +379,10 @@ DAGStatus dag_save_file(const DAG *dag, const char *path)
         (fprintf(fp, "\n# Tasks: T <id> <class> <workload> <deadline> <exec_costs...>\n") >= 0);
     for (int i = 0; write_ok && i < dag->num_tasks; ++i) {
         const TaskNode *node = &dag->nodes[i];
-        write_ok = write_ok && (fprintf(fp, "T %d %d %.15g %.15g", node->id, (int)node->task_class,
+        write_ok = write_ok && (fprintf(fp, "T %d %d %.17g %.17g", node->id, (int)node->task_class,
                                         node->workload, node->deadline) >= 0);
         for (int c = 0; write_ok && c < dag->num_core_types; ++c) {
-            write_ok = write_ok && (fprintf(fp, " %.15g", node->exec_cost[c]) >= 0);
+            write_ok = write_ok && (fprintf(fp, " %.17g", node->exec_cost[c]) >= 0);
         }
         write_ok = write_ok && (fprintf(fp, "\n") >= 0);
     }
@@ -385,7 +390,7 @@ DAGStatus dag_save_file(const DAG *dag, const char *path)
     write_ok = write_ok && (fprintf(fp, "\n# Edges: E <src_id> <dst_id> <data_size>\n") >= 0);
     for (int i = 0; write_ok && i < dag->num_tasks; ++i) {
         for (const AdjEdge *e = dag->nodes[i].succ_head; write_ok && e != NULL; e = e->next) {
-            int n = fprintf(fp, "E %d %d %.15g\n", i, e->target_id, e->data_size);
+            int n = fprintf(fp, "E %d %d %.17g\n", i, e->target_id, e->data_size);
             write_ok = write_ok && (n >= 0);
         }
     }

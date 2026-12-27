@@ -240,12 +240,6 @@ DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status)
             set_csr_status(out_status, st);
             return NULL;
         }
-        if (csr->rank_u != NULL) {
-            dag->nodes[i].rank_u = csr->rank_u[i];
-            /* CSR does not carry the rank weights; assume equal core-type weights. */
-            dag->nodes[i].rank_avg_cost = dag_avg_exec_cost(dag, i);
-            dag->nodes[i].rank_computed = true;
-        }
     }
 
     for (int u = 0; u < csr->v; ++u) {
@@ -261,6 +255,16 @@ DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status)
                 set_csr_status(out_status, st);
                 return NULL;
             }
+        }
+    }
+
+    /* After the edges: dag_add_edge() clears ranks. */
+    if (csr->rank_u != NULL) {
+        for (int i = 0; i < csr->v; ++i) {
+            dag->nodes[i].rank_u = csr->rank_u[i];
+            /* CSR does not carry the rank weights; assume equal core-type weights. */
+            dag->nodes[i].rank_avg_cost = dag_avg_exec_cost(dag, i);
+            dag->nodes[i].rank_computed = true;
         }
     }
 

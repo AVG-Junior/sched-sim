@@ -90,6 +90,23 @@ void dag_set_desc(DAG *dag, const char *desc)
     (void)snprintf(dag->desc, sizeof(dag->desc), "%s", desc);
 }
 
+/*
+ * A rank depends on every descendant, so changing one task or edge can outdate the rank of
+ * any ancestor. Ranks are therefore valid for all tasks or for none, and one task's flag
+ * tells whether there is anything to clear (building a graph stays O(1) per edge).
+ */
+static void invalidate_ranks(DAG *dag, int changed_id)
+{
+    if (!dag->nodes[changed_id].rank_computed) {
+        return;
+    }
+    for (int i = 0; i < dag->num_tasks; ++i) {
+        dag->nodes[i].rank_computed = false;
+        dag->nodes[i].rank_u = 0.0;
+        dag->nodes[i].rank_avg_cost = 0.0;
+    }
+}
+
 DAGStatus dag_set_task(DAG *dag, int id, TaskClass task_class, double workload, double deadline,
                        const double *exec_costs)
 {
@@ -119,9 +136,7 @@ DAGStatus dag_set_task(DAG *dag, int id, TaskClass task_class, double workload, 
     node->task_class = task_class;
     node->workload = workload;
     node->deadline = deadline;
-    node->rank_computed = false;
-    node->rank_u = 0.0;
-    node->rank_avg_cost = 0.0;
+    invalidate_ranks(dag, id);
 
     if (exec_costs != NULL) {
         for (int c = 0; c < dag->num_core_types; ++c) {
@@ -215,6 +230,7 @@ DAGStatus dag_add_edge(DAG *dag, int src_id, int dst_id, double data_size)
 
     dag->num_edges++;
     dag->is_topo_valid = false;
+    invalidate_ranks(dag, src_id);
     return DAG_OK;
 }
 
