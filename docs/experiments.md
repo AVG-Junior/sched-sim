@@ -48,7 +48,7 @@ HEFT、PEFT、CPOP 建表成功後都回傳同一種 `StaticPlan`。C 可從同�
 
 呼叫端負責保留 plan。現有模擬將 `&plan.table` 傳給 `Config.table`，匯出時將兩個時間陣列傳給 `CsvRunInfo.planned_start`／`planned_finish`。模擬和匯出都結束後，才呼叫 `sched_static_free(&plan)`。C 可以唯讀借用陣列，無須複製，也不需經過 CSV。
 
-後續加入「不得早於計畫開始」模式時，建議 C 的介面直接接收同一份 plan 的 `planned_start` 唯讀指標。下界套用到**實際開始運算**，任務仍須等核心可用、前驅資料到齊。核心是否能在計畫開始前先保留，留待 C／D 決定。現行 `Config.table` 只傳核心順序，計畫時間目前用於記錄與顯示。
+「不得早於計畫開始」模式：把同一份 plan 的 `planned_start` 傳給 `RunOptions.not_before`，用 `run_with()` 執行。下界套用到**實際開始運算**，任務仍須等核心可用、前驅資料到齊；核心不會提前保留。沒有設定時，`Config.table` 只決定核心與順序，計畫時間僅用於記錄與顯示。批次工具尚未使用此模式。
 
 ## 量測與報表
 
