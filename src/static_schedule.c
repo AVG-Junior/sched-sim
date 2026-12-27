@@ -277,6 +277,17 @@ static int dag_order(const Dag *dag, int *order, int *indegree)
     return count == dag->v ? SCHED_OK : SCHED_ERR_DEADLOCK;
 }
 
+/* Discard summation roundoff in priorities before the heap compares them.
+ * Keep the original OCT costs for processor selection. */
+static double round_oct_rank(double rank)
+{
+    enum { RANK_BITS = 42 };
+    int exponent;
+    double fraction = frexp(rank, &exponent);
+    double rounded = ldexp(round(ldexp(fraction, RANK_BITS)), exponent - RANK_BITS);
+    return isfinite(rounded) ? rounded : rank;
+}
+
 static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail, double *cost,
                     double *rank)
 {
@@ -304,6 +315,7 @@ static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail,
         if (!isfinite(rank[task])) {
             return SCHED_ERR_VALUE;
         }
+        rank[task] = round_oct_rank(rank[task]);
     }
     return SCHED_OK;
 }

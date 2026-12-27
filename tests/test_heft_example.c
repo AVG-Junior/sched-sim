@@ -247,6 +247,20 @@ static void test_peft_oct(void)
     CHECK(sched_peft_oct_build(&cycle, 1, &oct) == SCHED_ERR_DEADLOCK);
     CHECK(oct.cost == NULL && oct.rank == NULL);
     sched_peft_oct_free(&oct);
+
+    /* Different rows with the same sum used to differ by one rounding bit. */
+    int tie_offsets[] = {0, 1, 2, 2, 2};
+    int tie_successors[] = {2, 3};
+    double tie_bytes[] = {1, 6};
+    Dag equal = {
+        .v = 4, .e = 2, .succ_off = tie_offsets, .succ = tie_successors, .edge_data = tie_bytes};
+    rc = sched_peft_oct_build(&equal, NC, &oct);
+    CHECK(rc == SCHED_OK);
+    if (rc == SCHED_OK) {
+        CHECK(fabs(oct.rank[0] - 35.0 / 3.0) < 1e-9);
+        CHECK(!(oct.rank[0] < oct.rank[1]) && !(oct.rank[1] < oct.rank[0]));
+    }
+    sched_peft_oct_free(&oct);
 }
 
 static void test_peft_reverse_ids(void)
