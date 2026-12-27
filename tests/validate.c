@@ -270,13 +270,14 @@ static void check_ema(Ctx *c)
 {
     const TaskTrace *t = c->tr->tasks;
     const double lambda = c->opts != NULL ? c->opts->ema_lambda : 0.0;
-    const int n = (c->opts != NULL && c->opts->n_types > 0 ? c->opts->n_types : 1) * 2;
-    double *ratio = malloc((size_t)n * sizeof *ratio);
+    const int types = c->opts != NULL && c->opts->n_types > 0 ? c->opts->n_types : 1;
+    double *ratio = malloc((size_t)types * 2 * sizeof *ratio); /* P and E, see ema_slot() */
     int *fin = malloc((size_t)c->d->v * sizeof *fin);
     expect(c, ratio != NULL && fin != NULL, "out of memory in the validator", 0);
     if (ratio != NULL && fin != NULL) {
-        for (int k = 0; k < n; k++) {
-            ratio[k] = 1.0;
+        for (int k = 0; k < types; k++) {
+            ratio[(size_t)k * 2] = 1.0;
+            ratio[(size_t)k * 2 + 1] = 1.0;
         }
         sort_ids(c, fin, by_finish);
         sort_ids(c, c->order, by_dispatch);
