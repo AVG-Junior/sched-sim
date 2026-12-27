@@ -346,6 +346,12 @@ with tempfile.TemporaryDirectory() as tmp:
             manifest = json.loads((study / "study.json").read_text(encoding="utf-8"))
             assert manifest["expected_runs"] == 972 and manifest["status"] == "complete"
             assert len((study / "commands.jsonl").read_text(encoding="utf-8").splitlines()) == 7
+            speed_study = root / "speed-smoke"
+            run("formal.py", "--build", BUILD, "--out", speed_study, "--graphs", 1,
+                "--tasks", 4, "--ccrs", 1, "--ratio", 1.2)
+            assert not (speed_study / "batches" / "ccr-1p0-beta").exists()
+            speed_manifest = json.loads((speed_study / "study.json").read_text(encoding="utf-8"))
+            assert speed_manifest["expected_runs"] == 378 and speed_manifest["status"] == "complete"
             run("formal.py", "--build", BUILD, "--out", study, "--graphs", 2,
                 "--tasks", 6, "--ccrs", 1, success=False)
 

@@ -66,7 +66,7 @@ def one(rows, **conditions):
 
 
 def save(fig, out, name, sigma, ratio):
-    caption = (f"2P + 4E · E/P={ratio:g} · σ={sigma:g} · Juno r2 relative power. "
+    caption = (f"2P + 4E · mean E/P={ratio:g} · σ={sigma:g} · Juno r2 relative power. "
                "Error bars: ±1 standard error across DAGs (unavailable for n < 2).")
     fig.text(0.5, 0.005, caption,
              ha="center", fontsize=8)
@@ -76,18 +76,22 @@ def save(fig, out, name, sigma, ratio):
     plt.close(fig)
 
 
-def plot_policy_lines(ax, rows, ccrs, policies, field, **fixed):
-    for policy, variant, label in policies:
+def plot_policy_lines(ax, rows, ccrs, policies, field, offsets=False, **fixed):
+    markers = ("o", "s", "^", "D", "v", "P", "X", "<", ">", "h")
+    for index, (policy, variant, label) in enumerate(policies):
         points = [metric(one(rows, ccr=ccr, policy=policy, variant=variant, **fixed), field)
                   for ccr in ccrs]
-        ax.errorbar(range(len(ccrs)), [point[0] for point in points],
-                    yerr=[point[1] for point in points], marker="o", capsize=2, label=label)
+        offset = (index - (len(policies) - 1) / 2) * 0.035 if offsets else 0
+        ax.errorbar([i + offset for i in range(len(ccrs))], [point[0] for point in points],
+                    yerr=[point[1] for point in points], marker=markers[index % len(markers)],
+                    capsize=2, label=label)
     ax.set_xticks(range(len(ccrs)), [str(ccr) for ccr in ccrs])
     ax.set_xlabel("CCR")
     ax.grid(alpha=0.2)
 
 
 def main():
+    script_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study", type=Path)
     parser.add_argument("--out", type=Path, required=True)
@@ -120,20 +124,24 @@ def main():
     ax.legend(ncol=2, fontsize=8)
     save(fig, output, "makespan-by-ccr", args.sigma, manifest["e_p_ratio"])
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 5))
-    for ax, field, label in zip(axes, ("energy_total", "task_miss_rate", "dag_miss_rate"),
-                                ("Energy (relative power × µs)", "Task miss rate", "DAG miss rate")):
+    fields = [("task_miss_rate", "Task miss rate"), ("dag_miss_rate", "DAG miss rate")]
+    if manifest["e_p_ratio"] == 2:
+        fields.insert(0, ("energy_total", "Energy (relative power × µs)"))
+    fig, axes = plt.subplots(1, len(fields), figsize=(5.3 * len(fields), 5))
+    for ax, (field, label) in zip(axes, fields):
         plot_policy_lines(ax, main_rows, ccrs, POLICIES, field, **base)
         ax.set_ylabel(label)
     axes[0].legend(ncol=2, fontsize=7)
-    fig.suptitle(f"Energy and deadlines · k=1.2 · bias ±0.2 · n={n}")
-    save(fig, output, "energy-deadline-by-ccr", args.sigma, manifest["e_p_ratio"])
+    chart_name = "energy-deadline-by-ccr" if manifest["e_p_ratio"] == 2 else "deadline-by-ccr"
+    title = "Energy and deadlines" if manifest["e_p_ratio"] == 2 else "Deadlines"
+    fig.suptitle(f"{title} · k=1.2 · bias ±0.2 · n={n}")
+    save(fig, output, chart_name, args.sigma, manifest["e_p_ratio"])
 
     fig, ax = plt.subplots(figsize=(9, 5.5))
-    plot_policy_lines(ax, main_rows, ccrs, ABLATION, "speedup", **base)
+    plot_policy_lines(ax, main_rows, ccrs, ABLATION, "speedup", offsets=True, **base)
     ax.axhline(1, color="black", linewidth=0.8)
     ax.set_ylabel("Mean paired speedup vs EFT")
-    ax.set_title(f"PEFT ablation · bias ±0.2 · n={n}")
+    ax.set_title(f"PEFT ablation · bias ±0.2 · n={n}\n(horizontal offsets separate overlapping points)")
     ax.legend(fontsize=8)
     save(fig, output, "peft-ablation-by-ccr", args.sigma, manifest["e_p_ratio"])
 
@@ -209,6 +217,7 @@ def main():
         fig.suptitle(f"EMA sensitivity · CCR 1 · n={n}")
         save(fig, output, "ema-sensitivity", args.sigma, manifest["e_p_ratio"])
 
+    if 1 in ccrs and manifest["e_p_ratio"] == 2:
         beta_rows = load_rows(study / "batches" / "ccr-1p0-beta")
         betas = (0, 0.25, 0.5, 1, 1.5, 2)
         fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.8))
@@ -226,7 +235,7 @@ def main():
         save(fig, output, "beta-tradeoff", args.sigma, manifest["e_p_ratio"])
     figures = {
         "study_sha256": hashlib.sha256((study / "study.json").read_bytes()).hexdigest(),
-        "plot_script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "plot_script_sha256": script_hash,
         "matplotlib_version": matplotlib.__version__,
         "sigma": args.sigma,
         "outputs": sorted(path.name for path in output.iterdir()),

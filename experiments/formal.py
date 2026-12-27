@@ -54,7 +54,8 @@ def main():
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout.strip())
     # Each batch executes all 18 strategies for each condition and graph.
-    settings_per_sigma = 12 * len(args.ccrs) + (15 if 1 in args.ccrs else 0)
+    ccr_one_settings = 9 + (6 if args.ratio == 2 else 0)
+    settings_per_sigma = 12 * len(args.ccrs) + (ccr_one_settings if 1 in args.ccrs else 0)
     expected_runs = settings_per_sigma * len(args.sigmas) * args.graphs * 18
     manifest = {
         "revision": revision, "dirty": dirty, "graphs_per_ccr": args.graphs,
@@ -132,11 +133,12 @@ def main():
             batch("ema-sensitivity", ["--deadline-k", 1.2, "--weights", 1, 0, 0,
                                       "--bias-amplitudes", 0, 0.2, 0.4,
                                       "--ema-lambdas", 0, 0.1, 0.3])
-            beta = []
-            for value in (0, 0.25, 0.5, 1, 1.5, 2):
-                beta.extend(("--weights", value, 0, 0))
-            batch("beta", ["--deadline-k", 1.2, *beta, "--bias-amplitudes", 0.2,
-                           "--ema-lambdas", 0])
+            if args.ratio == 2:
+                beta = []
+                for value in (0, 0.25, 0.5, 1, 1.5, 2):
+                    beta.extend(("--weights", value, 0, 0))
+                batch("beta", ["--deadline-k", 1.2, *beta, "--bias-amplitudes", 0.2,
+                               "--ema-lambdas", 0])
     manifest["status"] = "complete"
     save_manifest()
     print("Completed:", out)
