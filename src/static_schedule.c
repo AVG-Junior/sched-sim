@@ -277,15 +277,23 @@ static int dag_order(const Dag *dag, int *order, int *indegree)
     return count == dag->v ? SCHED_OK : SCHED_ERR_DEADLOCK;
 }
 
-/* Discard summation roundoff in priorities before the heap compares them.
+/* Match A's round_ranks(): use one 40-bit scale derived from the largest rank.
  * Keep the original OCT costs for processor selection. */
-static double round_oct_rank(double rank)
+static void round_oct_ranks(double *rank, int tasks, double max_rank)
 {
-    enum { RANK_BITS = 42 };
+    if (max_rank <= 0.0) {
+        return;
+    }
+    enum { RANK_BITS = 40 };
     int exponent;
-    double fraction = frexp(rank, &exponent);
-    double rounded = ldexp(round(ldexp(fraction, RANK_BITS)), exponent - RANK_BITS);
-    return isfinite(rounded) ? rounded : rank;
+    (void)frexp(max_rank, &exponent);
+    int shift = RANK_BITS - exponent;
+    for (int task = 0; task < tasks; task++) {
+        double rounded = ldexp(nearbyint(ldexp(rank[task], shift)), -shift);
+        if (isfinite(rounded)) {
+            rank[task] = rounded;
+        }
+    }
 }
 
 typedef struct {
@@ -376,6 +384,7 @@ static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail,
                     double *rank)
 {
     size_t stride = (size_t)n_cores;
+    double max_rank = 0.0;
     for (int i = dag->v - 1; i >= 0; i--) {
         int task = order[i];
         size_t row = (size_t)task * stride;
@@ -399,8 +408,9 @@ static int fill_oct(const Dag *dag, int n_cores, const int *order, double *tail,
         if (!isfinite(rank[task])) {
             return SCHED_ERR_VALUE;
         }
-        rank[task] = round_oct_rank(rank[task]);
+        max_rank = fmax(max_rank, rank[task]);
     }
+    round_oct_ranks(rank, dag->v, max_rank);
     return SCHED_OK;
 }
 

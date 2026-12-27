@@ -239,7 +239,8 @@ static void test_peft_oct(void)
         CHECK(fabs(n9[0] - 20.0) < 1e-9);
         CHECK(fabs(n9[1] - 7.0) < 1e-9);
         CHECK(fabs(n9[2] - 16.0) < 1e-9);
-        CHECK(fabs(oct.rank[8] - 43.0 / 3.0) < 1e-9);
+        /* n1 has the largest rank (139/3), setting a 2^-34 step for every row. */
+        CHECK(fabs(oct.rank[8] - 0x1.caaaaaaaa8000p+3) < 1e-13);
         const double *n10 = &oct.cost[9 * stride];
         for (size_t core = 0; core < stride; core++) {
             CHECK(fabs(n10[core]) < 1e-9);
