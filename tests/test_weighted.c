@@ -306,7 +306,7 @@ static void test_ema_is_shared_by_kind(void)
     static const double by_kind[N] = {1, 1, 2, 1.5, 1, 1.75};  /* 2P + 2E */
     static const double one_kind[N] = {1, 2, 2, 2.5, 1, 2.25}; /* 4P or 4E */
     const Dag d = {N, N - 1, soff, succ, poff, pred, NULL, type, NULL, NULL};
-    const RunOptions o = {0.5, bias, 2, NULL};
+    const RunOptions o = {.ema_lambda = 0.5, .bias = bias, .n_types = 2};
     est_tab = NULL;
     for (int n_p = 0; n_p <= NC; n_p += 2) {
         const Config cfg = {&d, n_p, NC - n_p, 1, 0.0, NULL, &table};
