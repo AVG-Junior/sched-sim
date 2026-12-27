@@ -32,11 +32,14 @@ double comm_time(int src_core, int dst_core, double bytes)
     return 0.0;
 }
 
+/* Never called: the weighted cost lives in src/cost.c (docs/cost_model.md).
+ * Kept only because scheduler.h still declares it. */
 double cost(const SimState *s, int task, int core)
 {
     return sim_eft(s, task, core);
 }
 
+/* Never called: the engine keeps the EMA itself. */
 void ema_update(int task, int core, double actual)
 {
     (void)task;

@@ -6,6 +6,8 @@ Checks: >
   -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
   cert-*,
   -cert-dcl37-c,
-  -cert-dcl51-cpp
+  -cert-dcl51-cpp,
+  misc-redundant-expression,
+  concurrency-mt-unsafe
 WarningsAsErrors: '*'
 HeaderFilterRegex: '.*/(include|src|tests)/.*'

@@ -17,7 +17,7 @@ fi
 : "${PR_NUMBER:?PR_NUMBER not set}"
 labels=$(gh pr view "$PR_NUMBER" --json labels --jq '.labels[].name')
 
-if printf '%s\n' "$labels" | grep -Fxq 'interface-change'; then
+if grep -Fxq 'interface-change' <<<"$labels"; then
     echo "ok: include/scheduler.h changed and PR has label interface-change"
 else
     echo "error: include/scheduler.h changed; add label 'interface-change' and get A/B/D approval" >&2

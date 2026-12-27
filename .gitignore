@@ -1,5 +1,7 @@
 build*/
+__pycache__/
 *.o
 *.a
 *.log
 compile_commands.json
+!tests/expected/*.log
