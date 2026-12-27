@@ -58,7 +58,9 @@ python3 experiments/batch.py --build build --out build/file-report \
 
 `--dag` 可一次列多個不同檔名的圖。省略 `--e-cores` 時，每個執行成本欄對應到一個實體核心，`--p-cores` 標記前幾欄為 P，其餘為 E。
 
-對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 --e-cores 4` 建立 2P＋4E。核心 0–1 讀 P 欄，核心 2–5 讀 E 欄。A 的 `rank_u` 會依實際核心數加權。檔案中已指定的任務 deadline 仍由上游工作負載提供。
+對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 4 --e-cores 4` 比較 2P＋4E 和 4P＋4E。每次載入都用 A 在 #6 提供的 `dag_export_csr_for_cores()` 依當次核心數重算 rank_u。指定正值 `--graph-deadline` 時，A 會在算完 rank_u 後重新分配任務期限。預設值 0 沿用檔案中的期限。
+
+`--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。CMake 已有 `sched_b` 時直接連結，整合前可用 `-DSCHED_MODEL_SOURCE_DIR=/path/to/module-b` 指向 B 的 checkout。其餘建置使用相同通訊參數的參考模型。三個批次參數都會記錄在 `manifest.json`。
 
 跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
 

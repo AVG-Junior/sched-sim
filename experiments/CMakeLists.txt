@@ -6,6 +6,7 @@ target_link_libraries(sched_paper_worker PRIVATE heft_fixture schedsim sched_fla
 
 # A's DAG reader can be supplied from its checkout before it is merged into develop.
 set(SCHED_DAG_SOURCE_DIR "" CACHE PATH "Module A checkout with src/dag_io.c")
+set(SCHED_MODEL_SOURCE_DIR "" CACHE PATH "Module B checkout with src/model.c")
 if(SCHED_DAG_SOURCE_DIR AND NOT TARGET dag)
   add_library(experiment_dag STATIC
     "${SCHED_DAG_SOURCE_DIR}/src/dag.c" "${SCHED_DAG_SOURCE_DIR}/src/dag_io.c"
@@ -21,6 +22,15 @@ if(dag_reader)
   target_include_directories(sched_file_worker PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_compile_definitions(sched_file_worker PRIVATE _POSIX_C_SOURCE=200809L)
   target_link_libraries(sched_file_worker PRIVATE schedsim ${dag_reader} sched_flags)
+  if(TARGET sched_b)
+    target_link_libraries(sched_file_worker PRIVATE sched_b)
+    target_compile_definitions(sched_file_worker PRIVATE SCHED_EXPERIMENT_USE_B)
+  elseif(SCHED_MODEL_SOURCE_DIR)
+    target_sources(sched_file_worker PRIVATE "${SCHED_MODEL_SOURCE_DIR}/src/model.c")
+    target_include_directories(sched_file_worker PRIVATE
+      "${PROJECT_SOURCE_DIR}/include" "${SCHED_MODEL_SOURCE_DIR}/include")
+    target_compile_definitions(sched_file_worker PRIVATE SCHED_EXPERIMENT_USE_B)
+  endif()
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)

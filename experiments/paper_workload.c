@@ -1,8 +1,9 @@
 #include "heft_fixture.h"
 #include "workload.h"
 
-int workload_load(const char *path, int n_p, int n_e, Dag *dag, int *cores)
+int workload_load(const char *path, int n_p, int n_e, WorkloadParams params, Dag *dag, int *cores)
 {
+    (void)params;
     if (path != NULL || n_p > HEFT_NC || n_e >= 0) {
         (void)fprintf(stderr, "The paper workload uses three physical core columns\n");
         return -1;

@@ -243,10 +243,11 @@ static int number(const char *s, double *out)
 
 int main(int argc, char **argv)
 {
-    if (argc < 9 || argc > 14) {
+    if (argc < 9 || argc > 18) {
         (void)fprintf(stderr,
                       "Usage: %s dag_id prefix seed sigma n_p beta gamma delta "
-                      "[--adaptation lambda bias_amplitude] [dag_file [n_e]]\n",
+                      "[--adaptation lambda bias_amplitude] "
+                      "[--network latency bandwidth graph_deadline] [dag_file [n_e]]\n",
                       argv[0]);
         return 2;
     }
@@ -275,6 +276,15 @@ int main(int argc, char **argv)
         }
         file_arg += 3;
     }
+    WorkloadParams params = {.bandwidth = 1.0};
+    if (argc > file_arg && strcmp(argv[file_arg], "--network") == 0) {
+        if (argc < file_arg + 5 || !number(argv[file_arg + 1], &params.latency) ||
+            !number(argv[file_arg + 2], &params.bandwidth) || params.bandwidth <= 0.0 ||
+            !number(argv[file_arg + 3], &params.graph_deadline)) {
+            return 2;
+        }
+        file_arg += 4;
+    }
     if (argc > file_arg + 2) {
         return 2;
     }
@@ -289,11 +299,12 @@ int main(int argc, char **argv)
     }
     int cores = 0;
     Dag dag = {0};
-    if (workload_load(argc > file_arg ? argv[file_arg] : NULL, (int)n_p, (int)n_e, &dag, &cores) !=
-        0) {
+    if (workload_load(argc > file_arg ? argv[file_arg] : NULL, (int)n_p, (int)n_e, params, &dag,
+                      &cores) != 0) {
         return 2;
     }
-    Config cfg = {&dag, (int)n_p, cores - (int)n_p, (uint64_t)seed, sigma, NULL, NULL};
+    int e_cores = n_e < 0 ? cores - (int)n_p : (int)n_e;
+    Config cfg = {&dag, (int)n_p, e_cores, (uint64_t)seed, sigma, NULL, NULL};
     double *bias = NULL;
     int rc = make_bias(cfg, experiment.bias_amplitude, &experiment, &bias);
     if (rc == SCHED_OK) {

@@ -131,6 +131,20 @@ with tempfile.TemporaryDirectory() as tmp:
             task = next(t for t in six_tasks if t["run_id"] == trial["run_id"] and t["task"] == "5")
             assert float(task["finish"]) == finish and int(task["miss"]) == miss
 
+        sweep = root / "core-sweep"
+        run("batch.py", "--build", BUILD, "--dag", graph, "--out", sweep, "--p-cores", 2, 4,
+            "--e-cores", 4, "--comm-latency", 3, "--comm-bandwidth", 2, "--graph-deadline", 30,
+            "--seeds", 1, "--sigmas", 0)
+        sweep_runs = {r["run_id"]: r for r in read(sweep / "runs.csv")}
+        assert len(sweep_runs) == 36
+        assert {(r["n_p"], r["n_e"], r["rc"]) for r in sweep_runs.values()} == {
+            ("2", "4", "0"), ("4", "4", "0")}
+        rr_tasks = [t for t in read(sweep / "tasks.csv")
+                    if sweep_runs[t["run_id"]]["policy"] == "round-robin"]
+        assert all(float(t["lft"]) == 30 and int(t["miss"]) == 0 for t in rr_tasks)
+        assert sum(float(t["finish"]) - float(t["start"]) == 2 for t in rr_tasks
+                   if sweep_runs[t["run_id"]]["n_p"] == "4") == 4
+
     legacy = root / "legacy"
     run("analyze.py", ROOT / "tests/expected/csv", "--out", legacy)
     old = read(legacy / "summary.csv")
