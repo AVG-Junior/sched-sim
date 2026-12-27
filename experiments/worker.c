@@ -230,10 +230,9 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
             if (position < 0 ||
                 (position == 0 &&
                  (csv_write_headers(&files) != SCHED_OK ||
-                  fputs(
-                      "run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude,"
-                      "model\n",
-                      streams[SETTINGS]) == EOF))) {
+                  fputs("run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude,"
+                        "model\n",
+                        streams[SETTINGS]) == EOF))) {
                 rc = -1;
             }
         }

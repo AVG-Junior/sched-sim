@@ -35,7 +35,7 @@ int workload_load(const char *path, int n_p, int n_e, WorkloadParams params, Dag
         return -1;
     }
     model = dag_export_csr_for_cores(input, n_p, total - n_p, params.latency, params.bandwidth,
-                                    params.graph_deadline, &status);
+                                     params.graph_deadline, &status);
     dag_destroy(input);
     if (model == NULL) {
         (void)fprintf(stderr, "DAG input: %s\n", dag_status_str(status));
