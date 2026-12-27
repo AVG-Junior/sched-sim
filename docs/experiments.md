@@ -62,6 +62,8 @@ python3 experiments/batch.py --build build --out build/file-report \
 
 `--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。CMake 已有 `sched_b` 時直接連結，整合前可用 `-DSCHED_MODEL_SOURCE_DIR=/path/to/module-b` 指向 B 的 checkout。其餘建置使用相同通訊參數的參考模型。三個批次參數都會記錄在 `manifest.json`。
 
+以 B 的模型進行功率或 weighted 策略實驗時，確認 `settings.csv` 的 `model` 是 `module-b`。此模式呼叫 B 的 `sched_model_set()`、`sched_model_set_times()` 和 `bias_build()`，預設運算功率 P:E 為 3:1。參考模型的運算功率各為 1。閒置能耗仍待引擎及 CSV 接上 C 的 #15，B 的預設功率也待全組定案。
+
 跨核傳輸以 1 byte/μs 換算，同核傳輸時間為 0，每顆核心的單位運算功率為 1。這些結果用來比較排程，絕對能耗取決於後續接入的硬體模型。檔案輸入會在 manifest.json 留下原始路徑與內容指紋。
 
 ## D1 靜態排程交接

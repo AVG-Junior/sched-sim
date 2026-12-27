@@ -7,6 +7,10 @@
 #include "sched_policies.h"
 #include "workload.h"
 
+#ifdef SCHED_EXPERIMENT_USE_B
+#include "sched_model.h"
+#endif
+
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -18,6 +22,11 @@
 enum { RUNS, TASKS, CORES, TRANSFERS, SETTINGS, N_FILES };
 static const char *const filenames[N_FILES] = {"runs.csv", "tasks.csv", "cores.csv",
                                                "transfers.csv", "settings.csv"};
+#ifdef SCHED_EXPERIMENT_USE_B
+static const char *const model_name = "module-b";
+#else
+static const char *const model_name = "reference";
+#endif
 
 typedef enum { PEFT_OFF, PEFT_IDLE, PEFT_WAIT, PEFT_RANK_ONLY, PEFT_CORE_ONLY } PeftMode;
 
@@ -70,6 +79,14 @@ static int make_bias(Config cfg, double amplitude, ExperimentOptions *experiment
     if (*storage == NULL) {
         return SCHED_ERR_NOMEM;
     }
+#ifdef SCHED_EXPERIMENT_USE_B
+    int rc = bias_build(cfg.seed, amplitude, n_types, cfg.n_p, n_cores, *storage);
+    if (rc != SCHED_OK) {
+        free(*storage);
+        *storage = NULL;
+        return rc;
+    }
+#else
     Rng rng;
     rng_seed(&rng, cfg.seed ^ UINT64_C(0x62696173)); /* Separate bias stream, as in B's model. */
     for (int type = 0; type < n_types; type++) {
@@ -80,6 +97,7 @@ static int make_bias(Config cfg, double amplitude, ExperimentOptions *experiment
             row[core] = core < cfg.n_p ? p_bias : e_bias;
         }
     }
+#endif
     experiment->options.bias = *storage;
     return SCHED_OK;
 }
@@ -143,8 +161,8 @@ static int write_run(FILE **streams, const CsvFiles *files, Config cfg, const St
         (rc == SCHED_OK && isfinite(offline) && fprintf(meta, "%.9f", offline) < 0)) {
         io = SCHED_ERR_IO;
     }
-    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g\n", weights->beta, weights->gamma,
-                weights->delta, options.ema_lambda, experiment->bias_amplitude) < 0) {
+    if (fprintf(meta, ",%.17g,%.17g,%.17g,%.17g,%.17g,%s\n", weights->beta, weights->gamma,
+                weights->delta, options.ema_lambda, experiment->bias_amplitude, model_name) < 0) {
         io = SCHED_ERR_IO;
     }
     run_trace_free(&trace);
@@ -213,7 +231,8 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
                 (position == 0 &&
                  (csv_write_headers(&files) != SCHED_OK ||
                   fputs(
-                      "run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude\n",
+                      "run_id,case_id,offline_plan_us,beta,gamma,delta,ema_lambda,bias_amplitude,"
+                      "model\n",
                       streams[SETTINGS]) == EOF))) {
                 rc = -1;
             }

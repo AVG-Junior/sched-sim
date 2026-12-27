@@ -123,9 +123,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all((r["n_p"], r["n_e"], r["rc"]) == ("2", "4", "0") for r in file_runs)
         rr = next(r for r in file_runs if r["policy"] == "round-robin")
         six_tasks = read(six / "tasks.csv")
+        six_settings = {r["run_id"]: r for r in read(six / "settings.csv")}
         durations = {int(t["core"]): float(t["finish"]) - float(t["start"])
                      for t in six_tasks if t["run_id"] == rr["run_id"]}
         assert durations == {0: 2, 1: 2, 2: 6, 3: 6, 4: 6, 5: 6}
+        model = six_settings[rr["run_id"]]["model"]
+        assert model in ("module-b", "reference")
+        for task in (t for t in six_tasks if t["run_id"] == rr["run_id"]):
+            power = 3 if model == "module-b" and int(task["core"]) < 2 else 1
+            assert float(task["energy"]) == power * (float(task["finish"]) - float(task["start"]))
         for policy, finish, miss in (("fifo-eft", 6, 1), ("edf-eft", 2, 0)):
             trial = next(r for r in file_runs if r["policy"] == policy)
             task = next(t for t in six_tasks if t["run_id"] == trial["run_id"] and t["task"] == "5")
