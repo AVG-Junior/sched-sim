@@ -1,6 +1,6 @@
 # CSV 格式（runs／tasks／cores／transfers）
 
-C 寫出，D 的分析與 GUI 只讀這四份。範例：`tests/expected/csv/`。
+C 寫出這四份，D 的分析與 GUI 讀取它們；批次工具的結果另有 `settings.csv`，搬移或合併時要一起帶上（見文末）。範例：`tests/expected/csv/`。
 
 > D 的批次分析與 GUI 已採用此格式。tasks.csv 的時間欄名（ready…lft）取自 12/15 工作包，其餘為 repo 的介面約定。
 
@@ -113,6 +113,7 @@ run_trace_free(&tr);
 
 - 沿用四表表頭與 run_id。dag_deadline_miss 沿用引擎的出口任務定義；任務逾期率用 task_deadline_miss 和有效 lft 筆數。
 - 插入式靜態基準分別命名為 `static-heft` 與 `static-peft`。weighted 的核心選擇模式以 variant 的 `idle` 或 `wait` 區分。
-- 批次工具另寫 `settings.csv` 保存 case_id、offline_plan_us 與 β、γ、δ。分析與 GUI 也支援只有引擎四表的舊資料。
+- 批次工具另寫 `settings.csv`，以 `run_id` 對應，保存 case_id、offline_plan_us、β、γ、δ、ema_lambda、bias_amplitude、model、四個功率（p_active、p_idle、e_active、e_idle）、deadline_k 與 graph_deadline。
+- 分析與 GUI 也支援只有引擎四表的舊資料，但 `analyze.py` 少了 `settings.csv` 就分不出上述條件：不同 λ、bias、β 的 run 會平均成同一列，而且不會警告。
 
 實驗指令與各時間欄位的計算方式見[批次實驗說明](experiments.md)。與團隊 12/15 工作包的完整交付清單仍以原文為準。
