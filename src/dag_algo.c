@@ -98,6 +98,10 @@ static double weighted_exec_cost(const DAG *dag, int task_id, const DagRankConfi
 
 static double avg_comm_cost(double data_size, const DagRankConfig *cfg)
 {
+    /* No data, no message: edges of virtual entry/exit tasks must not cost L. */
+    if (!(data_size > 0.0)) {
+        return 0.0;
+    }
     if (cfg->avg_comm_fn != NULL) {
         return cfg->avg_comm_fn(data_size, cfg->comm_ctx);
     }

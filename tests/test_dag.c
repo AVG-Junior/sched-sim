@@ -461,6 +461,26 @@ static int test_rank_cleared_on_change(void)
     return 0;
 }
 
+/* Tasks of cost 1 with latency 10: 0 -(0 bytes)-> 1 -(5 bytes)-> 2. */
+static int test_rank_zero_byte_edge(void)
+{
+    const double one = 1.0;
+    DAG *dag = dag_create(3, 1);
+    CHECK(dag != NULL);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(dag_set_task(dag, i, TASK_GENERIC, 1.0, -1.0, &one) == DAG_OK);
+    }
+    CHECK(dag_add_edge(dag, 0, 1, 0.0) == DAG_OK);
+    CHECK(dag_add_edge(dag, 1, 2, 5.0) == DAG_OK);
+    DagRankConfig cfg = dag_rank_config_default(1.0);
+    cfg.comm_latency = 10.0;
+    CHECK(dag_compute_rank_u_ex(dag, &cfg) == DAG_OK);
+    CHECK_NEAR(dag->nodes[1].rank_u, 17.0, 1e-9); /* 1 + (10 + 5) + 1 */
+    CHECK_NEAR(dag->nodes[0].rank_u, 18.0, 1e-9); /* no latency on the empty edge */
+    dag_destroy(dag);
+    return 0;
+}
+
 /* Main experiment: E is never faster than P, and the mean E/P ratio is the one requested. */
 static int test_main_experiment_costs(void)
 {
@@ -828,6 +848,7 @@ int main(void)
     run_test("test_nul_byte_rejected", test_nul_byte_rejected);
     run_test("test_save_load_exact", test_save_load_exact);
     run_test("test_rank_cleared_on_change", test_rank_cleared_on_change);
+    run_test("test_rank_zero_byte_edge", test_rank_zero_byte_edge);
     run_test("test_main_experiment_costs", test_main_experiment_costs);
     run_test("test_random_determinism_and_virtual", test_random_determinism_and_virtual);
     run_test("test_gaussian_and_fft", test_gaussian_and_fft);

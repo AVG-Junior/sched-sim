@@ -27,11 +27,16 @@ typedef struct DagCsr {
     double *edge_data; /**< [e] Edge data volumes aligned with succ. */
     int *pred_edge_id; /**< [e] Maps pred slot k back to succ/edge_data index. */
 
-    int *task_type;    /**< [v] TaskClass enum values per task. */
-    double *workload;  /**< [v] Baseline task workload. */
-    double *exec_cost; /**< [v * num_core_types] Flat per-core execution costs. */
-    double *deadline;  /**< [v] Per-task deadlines (NULL if none assigned). */
-    double *rank_u;    /**< [v] Precomputed upward rank (NULL if uncomputed). */
+    int *task_type;   /**< [v] TaskClass enum values per task. */
+    double *workload; /**< [v] Baseline task workload. */
+    /**
+     * [v * num_core_types] Times in microseconds, exec_cost[task * num_core_types + type].
+     * Columns are core types, not physical cores: 0 = P, 1 = E. The HEFT paper example has
+     * three columns, one for each of its three cores.
+     */
+    double *exec_cost;
+    double *deadline; /**< [v] Per-task deadlines (NULL if none assigned). */
+    double *rank_u;   /**< [v] Precomputed upward rank (NULL if uncomputed). */
 
     double cp_min; /**< Minimum-core critical path length (for SLR / bounds). */
 } DagCsr;

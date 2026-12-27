@@ -100,7 +100,7 @@ void dag_destroy(DAG *dag);
 void dag_set_desc(DAG *dag, const char *desc);
 
 /**
- * Configure attributes and per-core execution costs for task id.
+ * Configure attributes and execution costs per core type for task id.
  * If exec_costs is NULL, existing exec_cost entries are left untouched (zero-initialized).
  */
 DAGStatus dag_set_task(DAG *dag, int id, TaskClass task_class, double workload, double deadline,

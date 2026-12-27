@@ -67,6 +67,7 @@ DAGStatus dag_compute_rank_u(DAG *dag, double comm_bandwidth);
 
 /**
  * Compute upward rank (rank_u) with full B6 / physical-core weighting options.
+ * An edge of 0 bytes costs nothing, not even the latency, as in module B's comm_time().
  * Results are rounded to about 12 significant digits of the largest rank, so ranks that
  * are equal on paper (HEFT example: n3 = n4 = 80) also compare equal as doubles.
  */
