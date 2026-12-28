@@ -237,6 +237,13 @@ DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status)
         set_csr_status(out_status, DAG_ERR_FORMAT);
         return NULL;
     }
+    /* Never decreasing from 0 to e also keeps every offset inside succ and edge_data. */
+    for (int u = 0; u < csr->v; ++u) {
+        if (csr->succ_off[u] > csr->succ_off[u + 1]) {
+            set_csr_status(out_status, DAG_ERR_FORMAT);
+            return NULL;
+        }
+    }
 
     int c_types = (csr->num_core_types > 0) ? csr->num_core_types : 1;
     DAG *dag = dag_create(csr->v, c_types);
@@ -273,11 +280,6 @@ DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status)
     }
 
     for (int u = 0; u < csr->v; ++u) {
-        if (csr->succ_off[u] > csr->succ_off[u + 1]) {
-            dag_destroy(dag);
-            set_csr_status(out_status, DAG_ERR_FORMAT);
-            return NULL;
-        }
         for (int k = csr->succ_off[u]; k < csr->succ_off[u + 1]; ++k) {
             DAGStatus st = dag_add_edge(dag, u, csr->succ[k], csr->edge_data[k]);
             if (st != DAG_OK) {

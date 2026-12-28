@@ -70,6 +70,7 @@ DagCsr *dag_export_csr_for_cores(DAG *dag, int n_p, int n_e, double latency, dou
 /**
  * Reconstruct a linked-list DAG container from a DagCsr view (useful for
  * round-trip inspection or applying DAG algorithms on an external CSR Dag).
+ * DAG_ERR_FORMAT if succ_off does not rise from 0 to e without decreasing.
  */
 DAG *dag_import_csr(const DagCsr *csr, DAGStatus *out_status);
 

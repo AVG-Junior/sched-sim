@@ -31,6 +31,10 @@ target_link_libraries(test_dag PRIVATE dag sched_flags)
 target_compile_definitions(test_dag PRIVATE DAG_DATA_DIR="${PROJECT_SOURCE_DIR}/data")
 add_test(NAME dag_module COMMAND test_dag)
 set_tests_properties(dag_module PROPERTIES LABELS "unit")
+add_test(NAME dag_cli_exit_code
+  COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:dag_cli> -DDATA=${PROJECT_SOURCE_DIR}/data
+          -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/dag_cli_exit.cmake)
+set_tests_properties(dag_cli_exit_code PROPERTIES LABELS "unit")
 
 add_executable(test_dag_sched_bridge test_dag_sched_bridge.c)
 target_link_libraries(test_dag_sched_bridge PRIVATE dag schedsim sched_flags)

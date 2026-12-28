@@ -6,6 +6,7 @@
 
 #include "dag_algo.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,12 +127,20 @@ static DAGStatus populate_task_costs(DAG *dag, int start_id, int count, double m
     return DAG_OK;
 }
 
-static void scale_edges_to_ccr_model(DAG *dag, double target_ccr, double comm_latency,
-                                     double comm_bandwidth)
+/*
+ * Scale all edges so that sum(L + bytes / bw) = target_ccr * total work. An edge of 0 bytes
+ * costs nothing, not L, so target_ccr = 0 sets every edge to 0 bytes. A target that the
+ * latency alone reaches has no solution: DAG_ERR_INVALID_ARG, edges unchanged.
+ */
+static DAGStatus scale_edges_to_ccr_model(DAG *dag, double target_ccr, double comm_latency,
+                                          double comm_bandwidth)
 {
-    if (dag == NULL || dag->num_edges == 0 || !isfinite(comm_bandwidth) || comm_bandwidth <= 0.0 ||
+    if (dag == NULL || !isfinite(comm_bandwidth) || comm_bandwidth <= 0.0 ||
         !isfinite(comm_latency) || comm_latency < 0.0) {
-        return;
+        return DAG_ERR_INVALID_ARG;
+    }
+    if (dag->num_edges == 0) {
+        return DAG_OK;
     }
 
     if (target_ccr <= 0.0) {
@@ -143,7 +152,7 @@ static void scale_edges_to_ccr_model(DAG *dag, double target_ccr, double comm_la
                 e->data_size = 0.0;
             }
         }
-        return;
+        return DAG_OK;
     }
 
     double total_work = 0.0;
@@ -156,14 +165,16 @@ static void scale_edges_to_ccr_model(DAG *dag, double target_ccr, double comm_la
     }
 
     if (raw_comm <= 0.0 || total_work <= 0.0) {
-        return;
+        return DAG_OK;
     }
 
     double target_comm_time = target_ccr * total_work;
     double latency_total = (double)dag->num_edges * comm_latency;
+    if (latency_total > 0.0 && latency_total >= target_comm_time) {
+        return DAG_ERR_INVALID_ARG;
+    }
     double target_transfer_time = target_comm_time - latency_total;
-    double scale =
-        (target_transfer_time > 0.0) ? ((target_transfer_time * comm_bandwidth) / raw_comm) : 0.0;
+    double scale = (target_transfer_time * comm_bandwidth) / raw_comm;
     for (int i = 0; i < dag->num_tasks; ++i) {
         for (AdjEdge *e = dag->nodes[i].succ_head; e != NULL; e = e->next) {
             e->data_size *= scale;
@@ -172,14 +183,18 @@ static void scale_edges_to_ccr_model(DAG *dag, double target_ccr, double comm_la
             e->data_size *= scale;
         }
     }
+    return DAG_OK;
 }
 
-static void scale_edges_to_ccr(DAG *dag, double target_ccr)
+static DAGStatus scale_edges_to_ccr(DAG *dag, double target_ccr)
 {
-    scale_edges_to_ccr_model(dag, target_ccr, 0.0, 1.0);
+    return scale_edges_to_ccr_model(dag, target_ccr, 0.0, 1.0);
 }
 
 /* ---------------- Random Layer-by-Layer DAG Generator ---------------- */
+
+/* Leaves room for the two virtual tasks: num_tasks + 2 must fit in an int. */
+#define MAX_RANDOM_TASKS (INT_MAX - 2)
 
 DagRandomConfig dag_random_config_default(void)
 {
@@ -201,11 +216,12 @@ DagRandomConfig dag_random_config_default(void)
 
 DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status)
 {
-    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_core_types <= 0 || !isfinite(cfg->fat) ||
-        cfg->fat <= 0.0 || !isfinite(cfg->regularity) || cfg->regularity < 0.0 ||
-        cfg->regularity > 1.0 || !isfinite(cfg->density) || cfg->density < 0.0 ||
-        cfg->density > 1.0 || cfg->jump < 1 || !isfinite(cfg->ccr) || cfg->ccr < 0.0 ||
-        !isfinite(cfg->min_workload) || cfg->min_workload <= 0.0 || !isfinite(cfg->max_workload) ||
+    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_tasks > MAX_RANDOM_TASKS ||
+        cfg->num_core_types <= 0 || !isfinite(cfg->fat) || cfg->fat <= 0.0 ||
+        !isfinite(cfg->regularity) || cfg->regularity < 0.0 || cfg->regularity > 1.0 ||
+        !isfinite(cfg->density) || cfg->density < 0.0 || cfg->density > 1.0 || cfg->jump < 1 ||
+        !isfinite(cfg->ccr) || cfg->ccr < 0.0 || !isfinite(cfg->min_workload) ||
+        cfg->min_workload <= 0.0 || !isfinite(cfg->max_workload) ||
         cfg->max_workload < cfg->min_workload || !isfinite(cfg->heterogeneity) ||
         cfg->heterogeneity < 1.0) {
         set_out_status(out_status, DAG_ERR_INVALID_ARG);
@@ -373,7 +389,9 @@ DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status)
 
     /* Repair intermediate layer dead-ends so tasks flow toward downstream layers. */
     for (int L = 0; L < num_layers - 1; ++L) {
-        int max_next_L = (L + cfg->jump < num_layers - 1) ? (L + cfg->jump) : (num_layers - 1);
+        /* Compare the distance: L + jump overflows for a very large jump. */
+        int last_L = num_layers - 1;
+        int max_next_L = (cfg->jump < last_L - L) ? (L + cfg->jump) : last_L;
         int next_pool_start = layer_start[L + 1];
         int next_pool_end = layer_start[max_next_L + 1];
 
@@ -390,7 +408,10 @@ DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status)
     }
 
     /* Calibrate communication volume against total work BEFORE adding zero-weight virtual edges. */
-    scale_edges_to_ccr(dag, cfg->ccr);
+    st = scale_edges_to_ccr(dag, cfg->ccr);
+    if (st != DAG_OK) {
+        goto fail_cleanup;
+    }
 
     if (cfg->add_virtual_entry_exit) {
         int v_entry = 0;
@@ -516,10 +537,11 @@ static DAGStatus populate_heft_costs(DAG *dag, int start_id, int count,
 
 DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status)
 {
-    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_core_types <= 0 || !isfinite(cfg->alpha) ||
-        cfg->alpha <= 0.0 || cfg->max_out_degree < 1 || !isfinite(cfg->ccr) || cfg->ccr < 0.0 ||
-        !isfinite(cfg->beta) || cfg->beta < 0.0 || cfg->beta >= 2.0 ||
-        !isfinite(cfg->min_avg_cost) || cfg->min_avg_cost <= 0.0 || !isfinite(cfg->max_avg_cost) ||
+    if (cfg == NULL || cfg->num_tasks <= 0 || cfg->num_tasks > MAX_RANDOM_TASKS ||
+        cfg->num_core_types <= 0 || !isfinite(cfg->alpha) || cfg->alpha <= 0.0 ||
+        cfg->max_out_degree < 1 || !isfinite(cfg->ccr) || cfg->ccr < 0.0 || !isfinite(cfg->beta) ||
+        cfg->beta < 0.0 || cfg->beta >= 2.0 || !isfinite(cfg->min_avg_cost) ||
+        cfg->min_avg_cost <= 0.0 || !isfinite(cfg->max_avg_cost) ||
         cfg->max_avg_cost < cfg->min_avg_cost || !isfinite(cfg->comm_latency) ||
         cfg->comm_latency < 0.0 || !isfinite(cfg->comm_bandwidth) || cfg->comm_bandwidth <= 0.0 ||
         !isfinite(cfg->speed_ratio) || cfg->speed_ratio < 0.0 ||
@@ -676,7 +698,10 @@ DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status)
         }
     }
 
-    scale_edges_to_ccr_model(dag, cfg->ccr, cfg->comm_latency, cfg->comm_bandwidth);
+    st = scale_edges_to_ccr_model(dag, cfg->ccr, cfg->comm_latency, cfg->comm_bandwidth);
+    if (st != DAG_OK) {
+        goto heft_rand_fail;
+    }
 
     if (cfg->add_virtual_entry_exit) {
         int v_entry = 0;
@@ -799,9 +824,10 @@ DAG *dag_gen_gaussian(int matrix_size, int num_core_types, double ccr, double he
     }
 
     free(id_table);
-    scale_edges_to_ccr(dag, ccr);
-
-    st = dag_kahn_sort(dag);
+    st = scale_edges_to_ccr(dag, ccr);
+    if (st == DAG_OK) {
+        st = dag_kahn_sort(dag);
+    }
     if (st != DAG_OK) {
         dag_destroy(dag);
         set_out_status(out_status, st);
@@ -901,7 +927,10 @@ DAG *dag_gen_fft(int num_points, int num_core_types, double ccr, double heteroge
         }
     }
 
-    scale_edges_to_ccr(dag, ccr);
+    st = scale_edges_to_ccr(dag, ccr);
+    if (st != DAG_OK) {
+        goto fft_fail;
+    }
 
     st = dag_kahn_sort(dag);
     if (st != DAG_OK) {

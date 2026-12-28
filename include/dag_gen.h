@@ -28,7 +28,7 @@ int dag_rng_int(DagRng *rng, int lo, int hi);
  * (modeled after DAGGEN parameters).
  */
 typedef struct DagRandomConfig {
-    int num_tasks;               /**< Number of real tasks (>= 1). */
+    int num_tasks;               /**< Number of real tasks (1 .. INT_MAX - 2). */
     int num_core_types;          /**< Number of heterogeneous core types (>= 1). */
     double fat;                  /**< Width factor relative to sqrt(num_tasks), e.g., 0.5. */
     double regularity;           /**< Layer size uniformity in [0.0, 1.0]. */
@@ -47,7 +47,7 @@ typedef struct DagRandomConfig {
  * v, shape alpha, max_out_degree, CCR, heterogeneity beta, and B6 comm model.
  */
 typedef struct DagHeftRandomConfig {
-    int num_tasks;       /**< v: number of real tasks (>= 1). */
+    int num_tasks;       /**< v: number of real tasks (1 .. INT_MAX - 2). */
     int num_core_types;  /**< Number of heterogeneous core types (>= 1). */
     double alpha;        /**< Shape parameter: width ~ alpha * sqrt(v), height ~ sqrt(v) / alpha. */
     int max_out_degree;  /**< Maximum out-degree sampled per non-sink node (>= 1). */
@@ -94,6 +94,11 @@ DAG *dag_gen_random(const DagRandomConfig *cfg, DAGStatus *out_status);
  * Generate a random DAG using HEFT paper parameters (v, alpha, out_degree,
  * CCR, beta, seed) and B6 (L, bw) communication CCR calibration. Set speed_ratio for
  * P/E cores: with beta alone, each type is drawn independently and P is often slower.
+ *
+ * Every edge that carries data costs at least L, so with comm_latency > 0 a CCR is only
+ * possible if num_edges * L < ccr * (sum of mean task costs). Otherwise returns NULL with
+ * DAG_ERR_INVALID_ARG: raise ccr or lower L. ccr = 0 is always valid: all edges carry
+ * 0 bytes and cost nothing, not even L.
  */
 DAG *dag_gen_heft_random(const DagHeftRandomConfig *cfg, DAGStatus *out_status);
 
