@@ -61,9 +61,9 @@ python3 experiments/batch.py --build build --out build/file-report \
 
 對只有 P、E 兩個成本欄位的圖，可用 `--p-cores 2 4 --e-cores 4` 比較 2P＋4E 和 4P＋4E。每次載入都用 A 在 #6 提供的 `dag_export_csr_for_cores()` 依當次核心數重算 rank_u。指定正值 `--graph-deadline` 時，A 會在算完 rank_u 後重新分配任務期限。預設值 0 沿用檔案中的期限。
 
-`--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。CMake 已有 `sched_b` 時直接連結，整合前可用 `-DSCHED_MODEL_SOURCE_DIR=/path/to/module-b` 指向 B 的 checkout。其餘建置使用相同通訊參數的參考模型。三個批次參數都會記錄在 `manifest.json`。
+`--comm-latency`（μs）與 `--comm-bandwidth`（bytes/μs）會同時傳給 A 的匯出和模擬模型，預設為 0 和 1。`--ccr` 指定這批圖的 CCR 標籤，供報表分組。這是使用者提供的圖生成條件，請確認與輸入圖一致。三項寫入 `settings.csv` 與 `manifest.json`。未指定 CCR 時留空並顯示警告，不會自動推測。
 
-正式實驗可用 `--seed-map seeds.csv` 指定每張圖一個 seed，CSV 欄位為 `dag_id,seed`，圖名使用 DAG 檔名的 stem。相同圖的各策略及掃描條件共用該 seed。`--deadline-k 1.5` 依每張圖、每種核心配置的靜態 HEFT 預估 makespan 乘以 k 分配期限，與 `--graph-deadline` 擇一。各圖的平均與跨圖樣本標準差另存 `summary_across_dags.csv`，跨圖摘要假設輸入的圖屬於同一實驗條件，CCR 請分批執行。
+正式實驗可用 `--seed-map seeds.csv` 指定每張圖一個 seed，CSV 欄位為 `dag_id,seed`，圖名使用 DAG 檔名的 stem。同一批不同圖的 seed 不可重複，不同 CCR 批次可以對應使用相同 seed。相同圖的各策略及掃描條件共用該 seed。`--deadline-k 1.5` 依每張圖、每種核心配置的靜態 HEFT 預估 makespan 乘以 k 分配期限，與 `--graph-deadline` 擇一。各圖的平均與跨圖樣本標準差另存 `summary_across_dags.csv`。
 
 `--power P_ACTIVE P_IDLE E_ACTIVE E_IDLE` 可設定 B 的功率，例如 `--power 3 0.3 1 0.1`。各 run 的實際模型與功率記在 `settings.csv`。大批次可加 `--no-viewer`，並分開執行 EMA、β 和 CCR 掃描。
 
@@ -91,7 +91,7 @@ HEFT、PEFT、CPOP 建表成功後都回傳同一種 `StaticPlan`。C 可從同�
 
 - **settings.csv** 以 `run_id` 對應引擎 CSV，`case_id` 識別同次策略配對。另記錄 EMA 的 λ、bias 幅度及 `offline_plan_us`。靜態策略計整份排程建表時間，使用 OCT 的動態策略各自在 run 前建一次 OCT，只計 OCT 建表時間。HEFT 使用上游算好的 rank_u。讀圖、rank_u 前處理、CSV 輸出和模擬執行都在建表計時區間之外。
 - **paired.csv** 每個成功 run 一列。總排程耗時為離線建表加上引擎線上決策耗時（`sched_time_us`）。純線上策略只計後者。需要建表但耗時缺失時，總耗時留空。`non_compute_us` 是所有核心的等資料與閒置時間總和，`delta_non_compute_us` 以相同方式扣掉對照組。比較 eager 與 `not-before` 時用這個合計。
-- **summary.csv** 依 DAG、σ、P/E 數、成本權重、λ、bias 幅度、模型、功率、deadline k／固定期限、策略與 variant 分組，跨 seed 統計。舊版 CSV 若缺少這些設定，須按原始實驗條件分開分析。任務逾期率分母只計成功 run 中有 deadline 的任務。DAG 逾期率分母只計有出口 deadline 的成功 run。`total_sched_samples` 是具有完整排程耗時的樣本數。
+- **summary.csv** 依 DAG、CCR、通訊延遲與頻寬、σ、P/E 數、成本權重、λ、bias 幅度、模型、功率、deadline k／固定期限、策略與 variant 分組，跨 seed 統計。同圖、同條件、同 seed 與策略的重複 run 會使分析報錯，請先移除重複資料。舊版 CSV 若缺少 CCR 或通訊設定，須按原始實驗條件分開分析，缺少的值不會自動推測。任務逾期率分母只計成功 run 中有 deadline 的任務。DAG 逾期率分母只計有出口 deadline 的成功 run。`total_sched_samples` 是具有完整排程耗時的樣本數。
 - **配對比較** 動態 PEFT 與 EFT 配對。動態 PEFT-wait、weighted-wait 和 EFT-wait 使用 EFT-wait 為對照。各靜態策略的 `not-before` 版本使用自己的 eager 版本為對照。開啟 EMA 時，另用 `ema_control_run_id` 記錄同策略、同 variant、同 seed、同 bias 幅度與其餘相同條件下的 λ = 0 run。`delta_makespan_us` 與 `ema_delta_makespan_us` 都是策略減對照。`speedup` 是對照除以策略。找不到唯一且成功的對照時，配對欄位留空。
 
 既有引擎 CSV 也能獨立產生報表：

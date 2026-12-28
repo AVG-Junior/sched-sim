@@ -16,8 +16,9 @@ VIEWER_MAX_BYTES = 32 * 1024 * 1024
 TABLES = ("runs", "tasks", "cores", "transfers")
 CONDITIONS = ("dag_id", "sigma", "n_p", "n_e", "beta", "gamma", "delta", "bias_amplitude",
               "model", "p_active", "p_idle", "e_active", "e_idle", "deadline_k", "graph_deadline",
-              "ema_lambda")
+              "ccr", "comm_latency", "comm_bandwidth", "ema_lambda")
 GROUP = (*CONDITIONS, "policy", "variant")
+NUMERIC_CONDITIONS = set(CONDITIONS) - {"dag_id", "model"}
 
 
 @contextmanager
@@ -139,12 +140,19 @@ def report(source, output, viewer=True):
     groups = defaultdict(list)
     references = defaultdict(list)
     ema_controls = defaultdict(list)
+    seen_trials = {}
     for rid, run in runs.items():
         meta = settings.get(rid, {})
         fields = ("beta", "gamma", "delta", "bias_amplitude", "model", "p_active", "p_idle",
-                  "e_active", "e_idle", "deadline_k", "graph_deadline", "ema_lambda", "case_id")
+                  "e_active", "e_idle", "deadline_k", "graph_deadline", "ccr",
+                  "comm_latency", "comm_bandwidth", "ema_lambda", "case_id")
         run.update({k: meta.get(k, "") for k in fields})
         group = tuple(run[k] for k in GROUP)
+        trial = tuple(float(run[k]) if k in NUMERIC_CONDITIONS and run[k] else run[k] for k in GROUP)
+        trial += (int(run["seed"]),)
+        if trial in seen_trials:
+            raise ValueError(f"duplicate trial: {seen_trials[trial]} and {rid}")
+        seen_trials[trial] = rid
         # Older four-file datasets lack case_id. Only use an unambiguous baseline.
         run["pair_key"] = (*group[:len(CONDITIONS)], run["seed"], run["case_id"])
         groups[group].append(run)
@@ -152,6 +160,11 @@ def report(source, output, viewer=True):
         run["ema_key"] = (*group[:len(CONDITIONS) - 1], run["seed"], run["policy"], run["variant"])
         if run["ema_lambda"] and float(run["ema_lambda"]) == 0:
             ema_controls[run["ema_key"]].append(run)
+    missing_conditions = [field for field in ("ccr", "comm_latency", "comm_bandwidth")
+                          if any(not run[field] for run in runs.values())]
+    if missing_conditions:
+        print("warning: unknown " + ", ".join(missing_conditions) +
+              "; keep data with unknown conditions separate from other experiments", file=sys.stderr)
 
     def non_compute_total(rid):
         times = non_compute[rid]

@@ -136,7 +136,7 @@ runs.csv 建議命名，參數值另存一份以 `run_id` 對應的檔案：
 
 - β = 0 等於 EFT-wait，不必另跑。和 300 張圖的格子比較時，CCR 1 只取相同的前 300 張。
 - δ = 0 時 k 不影響排程，1.1 與 1.5 可用 tasks.csv 的 `lft` 按比例換算。k = 1.5 對一般策略偏寬鬆，但 β = 1.5、2 需要它。
-- 不同 CCR、k、功率的結果要分開存放。`summary_across_dags.csv` 不分這三項，放在一起會平均成同一列，而且不會警告。
+- 執行時以 `--ccr` 指定每批 DAG 的 CCR。報表依 CCR、通訊參數、k 和功率分組。舊版 CSV 未記錄 CCR 和通訊參數時，須按原始條件分開分析。
 
 **功率來源**：Android 4.14 核心的 [juno-sched-energy.dtsi](https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.14/arch/arm64/boot/dts/arm/juno-sched-energy.dtsi)，每核數值，取最高頻率與最淺的閒置狀態，不含叢集共用的功率。Juno r2 是 2 顆 A72 ＋ 4 顆 A53，與 2P＋4E 相同。報告中須說明：
 
