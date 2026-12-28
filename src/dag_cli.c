@@ -82,18 +82,19 @@ static bool parse_u64_arg(const char *arg, uint64_t *out, const char *flag)
     return true;
 }
 
-static void print_dag_summary(DAG *dag, double bw, bool verbose)
+/* Prints nothing to stdout and returns false if the DAG cannot be analysed. */
+static bool print_dag_summary(DAG *dag, double bw, bool verbose)
 {
     DagStats stats;
     DAGStatus st = dag_compute_stats(dag, bw, &stats);
     if (st != DAG_OK) {
         (void)fprintf(stderr, "Error computing stats: %s\n", dag_status_str(st));
-        return;
+        return false;
     }
     st = dag_compute_rank_u(dag, bw);
     if (st != DAG_OK) {
         (void)fprintf(stderr, "Error computing rank_u: %s\n", dag_status_str(st));
-        return;
+        return false;
     }
 
     (void)printf("DAG Description : %s\n", dag->desc[0] ? dag->desc : "(none)");
@@ -118,6 +119,7 @@ static void print_dag_summary(DAG *dag, double bw, bool verbose)
                          dag_avg_exec_cost(dag, i), t->rank_u);
         }
     }
+    return true;
 }
 
 int main(int argc, char **argv)
@@ -329,7 +331,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    print_dag_summary(dag, bw, verbose);
+    if (!print_dag_summary(dag, bw, verbose)) {
+        dag_destroy(dag);
+        return 1;
+    }
 
     if (out_path != NULL) {
         st = dag_save_file(dag, out_path);

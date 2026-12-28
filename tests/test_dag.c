@@ -8,6 +8,7 @@
 #include "dag_gen.h"
 #include "dag_io.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -877,6 +878,136 @@ static int test_heft_random_and_comm_extensions(void)
     return 0;
 }
 
+/* Latency alone above the target: an error, not a graph whose real CCR is 0. */
+static int test_ccr_below_latency(void)
+{
+    DagHeftRandomConfig cfg = dag_heft_random_config_default();
+    cfg.ccr = 0.5;
+    cfg.comm_latency = 10.0;
+    DAGStatus st = DAG_OK;
+    CHECK(dag_gen_heft_random(&cfg, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
+
+    /* The same graph without latency gives the limit: L * edges < ccr * work. */
+    cfg.comm_latency = 0.0;
+    DAG *dag = dag_gen_heft_random(&cfg, &st);
+    CHECK(dag != NULL && st == DAG_OK);
+    double work = 0.0;
+    for (int i = 0; i < dag->num_tasks; ++i) {
+        work += dag_avg_exec_cost(dag, i);
+    }
+    double limit = cfg.ccr * work / dag->num_edges;
+    dag_destroy(dag);
+
+    cfg.comm_latency = limit * 1.001;
+    CHECK(dag_gen_heft_random(&cfg, &st) == NULL);
+    CHECK(st == DAG_ERR_INVALID_ARG);
+
+    cfg.comm_latency = limit * 0.999;
+    dag = dag_gen_heft_random(&cfg, &st);
+    CHECK(dag != NULL && st == DAG_OK);
+    double comm = 0.0;
+    for (int i = 0; i < dag->num_tasks; ++i) {
+        for (const AdjEdge *e = dag->nodes[i].succ_head; e != NULL; e = e->next) {
+            CHECK(e->data_size > 0.0);
+            comm += cfg.comm_latency + e->data_size / cfg.comm_bandwidth;
+        }
+    }
+    CHECK_NEAR(comm / work, cfg.ccr, 1e-9);
+    dag_destroy(dag);
+
+    /* CCR 0 needs no latency: every edge is empty. */
+    cfg.ccr = 0.0;
+    cfg.comm_latency = 10.0;
+    dag = dag_gen_heft_random(&cfg, &st);
+    CHECK(dag != NULL && st == DAG_OK && dag->num_edges > 0);
+    for (int i = 0; i < dag->num_tasks; ++i) {
+        for (const AdjEdge *e = dag->nodes[i].succ_head; e != NULL; e = e->next) {
+            CHECK(e->data_size <= 0.0);
+        }
+    }
+    dag_destroy(dag);
+
+    /* One task has no edges, so there is nothing to calibrate. */
+    cfg.num_tasks = 1;
+    cfg.ccr = 0.5;
+    dag = dag_gen_heft_random(&cfg, &st);
+    CHECK(dag != NULL && st == DAG_OK);
+    dag_destroy(dag);
+    return 0;
+}
+
+/* Sizes near INT_MAX are refused before allocating; any jump past the last layer is equal. */
+static int test_generator_int_limits(void)
+{
+    static const int sizes[] = {INT_MAX - 1, INT_MAX};
+    for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
+        for (int virt = 0; virt < 2; ++virt) {
+            DAGStatus st = DAG_OK;
+            DagRandomConfig r = dag_random_config_default();
+            r.num_tasks = sizes[k];
+            r.add_virtual_entry_exit = (virt == 1);
+            CHECK(dag_gen_random(&r, &st) == NULL);
+            CHECK(st == DAG_ERR_INVALID_ARG);
+
+            st = DAG_OK;
+            DagHeftRandomConfig h = dag_heft_random_config_default();
+            h.num_tasks = sizes[k];
+            h.add_virtual_entry_exit = (virt == 1);
+            CHECK(dag_gen_heft_random(&h, &st) == NULL);
+            CHECK(st == DAG_ERR_INVALID_ARG);
+        }
+    }
+
+    DAGStatus st = DAG_OK;
+    DagRandomConfig cfg = dag_random_config_default();
+    cfg.num_tasks = 60;
+    cfg.density = 0.0; /* leaves dead ends, which the jump-limited repair then connects */
+    cfg.jump = cfg.num_tasks;
+    DAG *a = dag_gen_random(&cfg, &st);
+    CHECK(a != NULL && st == DAG_OK);
+    cfg.jump = INT_MAX;
+    DAG *b = dag_gen_random(&cfg, &st);
+    CHECK(b != NULL && st == DAG_OK);
+    dag_set_desc(b, a->desc); /* the description names the jump */
+    CHECK(compare_dags_exact(a, b) == 0);
+    dag_destroy(a);
+    dag_destroy(b);
+    return 0;
+}
+
+/* 3 tasks, 2 edges: offsets outside succ must be refused before succ is read. */
+static int test_import_csr_bad_offsets(void)
+{
+    static const int bad[][4] = {
+        {0, 1000000, 2, 2}, /* above e, then back down */
+        {0, 3, 2, 2},       /* one above e */
+        {0, -1, 2, 2},      /* negative */
+        {0, 2, 1, 2},       /* inside 0..e, but decreasing */
+        {1, 1, 2, 2},       /* does not start at 0 */
+        {0, 1, 2, 3},       /* does not end at e */
+    };
+    DAG *dag = dag_create(3, 1);
+    CHECK(dag != NULL);
+    CHECK(dag_add_edge(dag, 0, 1, 1.0) == DAG_OK);
+    CHECK(dag_add_edge(dag, 1, 2, 1.0) == DAG_OK);
+    DAGStatus st = DAG_OK;
+    DagCsr *csr = dag_export_csr(dag, false, 1.0, &st);
+    CHECK(csr != NULL && csr->v == 3 && csr->e == 2);
+    dag_destroy(dag);
+
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; ++k) {
+        for (int i = 0; i < 4; ++i) {
+            csr->succ_off[i] = bad[k][i];
+        }
+        st = DAG_OK;
+        CHECK(dag_import_csr(csr, &st) == NULL);
+        CHECK(st == DAG_ERR_FORMAT);
+    }
+    dag_csr_destroy(csr);
+    return 0;
+}
+
 typedef int (*TestFn)(void);
 
 static void run_test(const char *name, TestFn fn)
@@ -908,6 +1039,9 @@ int main(void)
     run_test("test_large_scale_10k", test_large_scale_10k);
     run_test("test_csr_adapter_and_sched_sim_compat", test_csr_adapter_and_sched_sim_compat);
     run_test("test_heft_random_and_comm_extensions", test_heft_random_and_comm_extensions);
+    run_test("test_ccr_below_latency", test_ccr_below_latency);
+    run_test("test_generator_int_limits", test_generator_int_limits);
+    run_test("test_import_csr_bad_offsets", test_import_csr_bad_offsets);
 
     (void)printf("\nSummary: %d/%d tests passed.\n", g_tests_run - g_tests_failed, g_tests_run);
     return (g_tests_failed == 0) ? 0 : 1;
