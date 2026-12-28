@@ -8,7 +8,7 @@ cmake --build build-formal -j
 
 # 兩個 CCR、各兩張圖，驗證流程
 python3 -B experiments/formal.py --build build-formal \
-  --out build-formal/smoke --graphs 2 --ccrs 1 10
+  --out build-formal/smoke --graphs 2 --ccrs 1 10 --include-r0
 python3 -B experiments/plot_formal.py build-formal/smoke \
   --out build-formal/smoke-plots
 ```
@@ -18,6 +18,10 @@ python3 -B experiments/plot_formal.py build-formal/smoke \
 正式規模透過 `--graphs 300` 明確指定。預設使用五個 CCR、100 個任務、2P＋4E、平均 E/P 時間比 2、σ = 0.3、L = 0、頻寬 = 1、Juno r2 相對功率 526／48／117／33。也可用 `--ccrs`、`--start-seed`、`--tasks`、`--ratio` 和 `--sigmas` 指定設定。這些值應與團隊定案一致。
 
 預設五個 CCR、單一 σ、300 張圖的計畫共 **405,000 個 run**，啟動時會先顯示預計數量。增加 σ 會等比例增加 run 數。每個 run 都保存任務與邊的 CSV，正式執行前需準備足夠儲存空間。
+
+`--include-r0` 選擇加入 Juno r0 功率敏感度；不加時維持原本的 r2 批次。r0 使用 P active／idle = 616／15、E active／idle = 93／6（相對功率），只重跑 weighted-wait：各 CCR 的 β = 1，以及 CCR 1 的 β = 0／0.25／0.5／1／1.5／2；bias = ±0.2、λ = 0、k = 1.2、γ = δ = 0。沿用每個 r2 批次的圖與逐圖 seed。五個 CCR、300 張圖、單一 σ 時增加 3,000 個 run，合計 408,000。這是可選的敏感度分析，速度比不是 2 時不能啟用。
+
+`analysis/juno_r0_pairs.csv` 逐圖比較 r0／r2 的 makespan 和運算、閒置、總能耗；`juno_r0_summary.csv` 記錄逐圖比值的平均、樣本標準差與標準誤。`r0_source=rerun` 是 r0 功率下重新排程的 weighted-wait；`recomputed` 表示其他策略沿用 r2 的排程，以 `cores.csv` 中 P／E 各核心的運算及閒置能耗，分別依 r0/r2 的對應功率比換算，因此不包含排程變化。換算受 CSV 輸出精度影響。兩組必須有一致的 DAG 雜湊、seed 與參數。圖表多出按 CCR 的總能耗比，以及 CCR 1 的 weighted-wait β 對 makespan 和總能耗比；誤差棒依逐圖比值計算。這些功率沒有已確認的物理單位，能耗僅能作相對比較，不能標成 W 或 J。
 
 改用非 2 的 E/P 時間比作速度敏感度分析時，不執行 β 掃描，也不輸出能耗比較圖。原始 CSV 仍保留模型計算的能耗欄位。
 

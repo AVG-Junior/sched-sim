@@ -333,7 +333,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if (BUILD / "dag_cli").is_file() and model == "module-b":
             study = root / "formal-smoke"
             run("formal.py", "--build", BUILD, "--out", study, "--graphs", 2,
-                "--tasks", 6, "--ccrs", 1)
+                "--tasks", 6, "--ccrs", 1, "--include-r0")
             assert len(read(study / "graphs" / "ccr-1p0" / "seeds.csv")) == 2
             for name in ("main", "deadline-1.1", "deadline-1.5", "ema-sensitivity", "beta"):
                 directory = study / "batches" / f"ccr-1p0-{name}"
@@ -344,8 +344,32 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert not (directory / "viewer.html").exists()
             assert (study / "study.json").is_file() and (study / "commands.jsonl").is_file()
             manifest = json.loads((study / "study.json").read_text(encoding="utf-8"))
-            assert manifest["expected_runs"] == 972 and manifest["status"] == "complete"
-            assert len((study / "commands.jsonl").read_text(encoding="utf-8").splitlines()) == 7
+            assert manifest["expected_runs"] == 984 and manifest["status"] == "complete"
+            assert len((study / "commands.jsonl").read_text(encoding="utf-8").splitlines()) == 8
+            r0_dir = study / "batches" / "ccr-1p0-r0-weighted"
+            r0_runs = read(r0_dir / "runs.csv")
+            assert len(r0_runs) == 12 and all((r["policy"], r["variant"]) == ("weighted", "wait")
+                                               for r in r0_runs)
+            pairs = read(study / "analysis" / "juno_r0_pairs.csv")
+            assert len(pairs) == 44 and sum(r["r0_source"] == "rerun" for r in pairs) == 12
+            summary = read(study / "analysis" / "juno_r0_summary.csv")
+            assert all(r["graphs"] == "2" and r["se_energy_ratio"] for r in summary)
+            # Independently rerun every policy under r0 and check that conversion matches.
+            graph_dir = study / "graphs" / "ccr-1p0"
+            direct = root / "r0-direct"
+            run("batch.py", "--build", BUILD, "--out", direct, "--dag",
+                *sorted(graph_dir.glob("*.dag")), "--seed-map", graph_dir / "seeds.csv",
+                "--ccr", 1, "--p-cores", 2, "--e-cores", 4, "--sigmas", 0.3,
+                "--power", 616, 15, 93, 6, "--deadline-k", 1.2, "--weights", 1, 0, 0,
+                "--bias-amplitudes", 0.2, "--ema-lambdas", 0, "--no-viewer")
+            direct_runs = {(r["dag_id"], r["policy"], r["variant"]): r for r in read(direct / "runs.csv")}
+            for pair in pairs:
+                if pair["r0_source"] != "recomputed":
+                    continue
+                actual = direct_runs[(pair["dag_id"], pair["policy"], pair["variant"])]
+                assert float(pair["r0_makespan"]) == float(actual["makespan"])
+                assert math.isclose(float(pair["r0_dynamic"]), float(actual["energy_dynamic"]), rel_tol=1e-7)
+                assert math.isclose(float(pair["r0_idle"]), float(actual["energy_idle"]), rel_tol=1e-7)
             speed_study = root / "speed-smoke"
             run("formal.py", "--build", BUILD, "--out", speed_study, "--graphs", 1,
                 "--tasks", 4, "--ccrs", 1, "--ratio", 1.2)

@@ -65,8 +65,8 @@ def one(rows, **conditions):
     return found[0]
 
 
-def save(fig, out, name, sigma, ratio):
-    caption = (f"2P + 4E · mean E/P={ratio:g} · σ={sigma:g} · Juno r2 relative power. "
+def save(fig, out, name, sigma, ratio, power_label="Juno r2 relative power"):
+    caption = (f"2P + 4E · mean E/P={ratio:g} · σ={sigma:g} · {power_label}. "
                "Error bars: ±1 standard error across DAGs (unavailable for n < 2).")
     fig.text(0.5, 0.005, caption,
              ha="center", fontsize=8)
@@ -233,6 +233,41 @@ def main():
             ax.grid(alpha=0.2)
         fig.suptitle(f"Weighted wait · CCR 1 · bias ±0.2 · n={n}")
         save(fig, output, "beta-tradeoff", args.sigma, manifest["e_p_ratio"])
+    if manifest.get("include_r0"):
+        with (study / "analysis" / "juno_r0_summary.csv").open(encoding="utf-8", newline="") as file:
+            sensitivity = list(csv.DictReader(file))
+        policies = [("static-heft", "", "Static HEFT (recomputed)"),
+                    ("dynamic-eft", "", "EFT (recomputed)"),
+                    ("dynamic-eft-wait", "", "EFT wait (recomputed)"),
+                    ("dynamic-peft-wait", "", "PEFT wait (recomputed)"),
+                    ("weighted", "wait", "Weighted wait (rerun)")]
+        fig, ax = plt.subplots(figsize=(9, 5.5))
+        plot_policy_lines(ax, sensitivity, ccrs, policies, "energy_ratio", **base)
+        ax.axhline(1, color="black", linewidth=0.8, linestyle="--")
+        ax.set_ylabel("Paired total energy ratio (r0 / r2)")
+        ax.set_title(f"Juno power sensitivity · β=1 · bias ±0.2 · n={n}")
+        ax.legend(fontsize=8)
+        save(fig, output, "juno-r0-energy-by-ccr", args.sigma, manifest["e_p_ratio"],
+             "Juno r0 / r2 relative power")
+        if 1 in ccrs:
+            betas = (0, 0.25, 0.5, 1, 1.5, 2)
+            fig, axes = plt.subplots(1, 2, figsize=(11, 4.8))
+            for ax, field, label in zip(axes, ("makespan_ratio", "energy_ratio"),
+                                        ("Paired makespan ratio (r0 / r2)",
+                                         "Paired total energy ratio (r0 / r2)")):
+                points = [metric(one(sensitivity, ccr=1, sigma=args.sigma, bias_amplitude=0.2,
+                                     ema_lambda=0, beta=beta, gamma=0, delta=0, deadline_k=1.2,
+                                     policy="weighted", variant="wait", r0_source="rerun"), field)
+                          for beta in betas]
+                ax.errorbar(betas, [p[0] for p in points], yerr=[p[1] for p in points],
+                            marker="o", capsize=3)
+                ax.axhline(1, color="black", linewidth=0.8, linestyle="--")
+                ax.set_xlabel("Energy weight β")
+                ax.set_ylabel(label)
+                ax.grid(alpha=0.2)
+            fig.suptitle(f"Weighted wait rerun · CCR 1 · bias ±0.2 · n={n}")
+            save(fig, output, "juno-r0-weighted-beta", args.sigma, manifest["e_p_ratio"],
+                 "Juno r0 / r2 relative power")
     figures = {
         "study_sha256": hashlib.sha256((study / "study.json").read_bytes()).hexdigest(),
         "plot_script_sha256": script_hash,

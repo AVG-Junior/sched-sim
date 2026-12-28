@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from juno_r0 import compare
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +33,7 @@ def main():
     parser.add_argument("--tasks", type=int, default=100)
     parser.add_argument("--ratio", type=float, default=2)
     parser.add_argument("--sigmas", type=float, nargs="+", default=[0.3])
+    parser.add_argument("--include-r0", action="store_true", help="add Juno r0 weighted sensitivity")
     args = parser.parse_args()
     if args.graphs < 1 or args.tasks < 1 or args.start_seed < 0 or args.start_seed + args.graphs > 2**64:
         parser.error("graphs and tasks must be positive, seeds must fit uint64")
@@ -38,6 +41,8 @@ def main():
         parser.error("CCR values must be unique, finite and nonnegative")
     if not math.isfinite(args.ratio) or args.ratio < 1:
         parser.error("the E/P ratio must be at least one")
+    if args.include_r0 and args.ratio != 2:
+        parser.error("Juno energy sensitivity is only defined for the main E/P ratio of 2")
     if any(not math.isfinite(value) or value < 0 for value in args.sigmas) or len(set(args.sigmas)) != len(args.sigmas):
         parser.error("sigma values must be unique, finite and nonnegative")
     build = args.build.resolve()
@@ -57,15 +62,18 @@ def main():
     ccr_one_settings = 9 + (6 if args.ratio == 2 else 0)
     settings_per_sigma = 12 * len(args.ccrs) + (ccr_one_settings if 1 in args.ccrs else 0)
     expected_runs = settings_per_sigma * len(args.sigmas) * args.graphs * 18
+    if args.include_r0:
+        expected_runs += (len(args.ccrs) + (5 if 1 in args.ccrs else 0)) * len(args.sigmas) * args.graphs
     manifest = {
         "revision": revision, "dirty": dirty, "graphs_per_ccr": args.graphs,
         "start_seed": args.start_seed, "ccrs": args.ccrs, "tasks": args.tasks, "e_p_ratio": args.ratio,
         "generator_sha256": file_hash(generator), "worker_sha256": file_hash(worker),
         "source_sha256": {name: file_hash(ROOT / "experiments" / name)
-                          for name in ("formal.py", "plot_formal.py", "batch.py", "analyze.py")},
+                          for name in ("formal.py", "plot_formal.py", "batch.py", "analyze.py", "juno_r0.py")},
         "expected_runs": expected_runs,
         "status": "running",
         "power": [526, 48, 117, 33], "p_cores": 2, "e_cores": 4,
+        "include_r0": args.include_r0, "r0_power": [616, 15, 93, 6],
         "sigmas": args.sigmas, "latency": 0, "bandwidth": 1,
     }
     manifest_path = out / "study.json"
@@ -104,11 +112,12 @@ def main():
                   "--build", build, "--dag", *graphs, "--seed-map", seed_map, "--ccr", ccr,
                   "--p-cores", 2, "--e-cores", 4, "--sigmas", *args.sigmas,
                   "--comm-latency", 0, "--comm-bandwidth", 1,
-                  "--power", 526, 48, 117, 33, "--no-viewer"]
+                  "--no-viewer"]
 
-        def batch(name, extra):
+        def batch(name, extra, power=(526, 48, 117, 33), weighted_only=False):
             batch_dir = out / "batches" / f"ccr-{label}-{name}"
-            run([*common, "--out", batch_dir, *extra])
+            run([*common, "--out", batch_dir, "--power", *power,
+                 *(["--weighted-wait-only"] if weighted_only else []), *extra])
             with (batch_dir / "runs.csv").open(encoding="utf-8", newline="") as file:
                 rows = list(csv.DictReader(file))
             failures = sum(row["rc"] != "0" for row in rows)
@@ -139,6 +148,14 @@ def main():
                     beta.extend(("--weights", value, 0, 0))
                 batch("beta", ["--deadline-k", 1.2, *beta, "--bias-amplitudes", 0.2,
                                "--ema-lambdas", 0])
+        if args.include_r0:
+            r0_beta = (0, 0.25, 0.5, 1, 1.5, 2) if ccr == 1 else (1,)
+            weights = [item for value in r0_beta for item in ("--weights", value, 0, 0)]
+            batch("r0-weighted", ["--deadline-k", 1.2, *weights,
+                                  "--bias-amplitudes", 0.2, "--ema-lambdas", 0],
+                  power=(616, 15, 93, 6), weighted_only=True)
+    if args.include_r0:
+        compare(out)
     manifest["status"] = "complete"
     save_manifest()
     print("Completed:", out)

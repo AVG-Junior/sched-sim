@@ -192,7 +192,7 @@ static int write_run(FILE **streams, const CsvFiles *files, Config cfg, const St
 }
 
 static int run_grid(Config cfg, const char *id, const char *prefix, CostParams weights,
-                    const ExperimentOptions *experiment)
+                    const ExperimentOptions *experiment, int weighted_wait_only)
 {
     CostParams wait_weights = weights;
     wait_weights.wait = 1;
@@ -271,6 +271,10 @@ static int run_grid(Config cfg, const char *id, const char *prefix, CostParams w
     size_t n = sizeof strategies / sizeof strategies[0];
     for (size_t step = 0; step < n && rc == 0; step++) {
         size_t i = ((size_t)(cfg.seed % n) + step) % n;
+        if (weighted_wait_only && (strcmp(strategies[i].name, "weighted") != 0 ||
+                                   strcmp(strategies[i].variant, "wait") != 0)) {
+            continue;
+        }
         rc = write_run(streams, &files, cfg, &strategies[i], id, prefix, (int)i, &weights,
                        experiment);
     }
@@ -309,13 +313,13 @@ int main(int argc, char **argv)
         workload_free();
         return rc == 0 ? 0 : 2;
     }
-    if (argc < 9 || argc > 27) {
+    if (argc < 9 || argc > 28) {
         (void)fprintf(stderr,
                       "Usage: %s dag_id prefix seed sigma n_p beta gamma delta "
                       "[--adaptation lambda bias_amplitude] "
                       "[--network latency bandwidth graph_deadline] [--ccr value] "
                       "[--deadline-k value] [--power p_active p_idle e_active e_idle] "
-                      "[dag_file [n_e]]\n",
+                      "[--weighted-wait-only] [dag_file [n_e]]\n",
                       argv[0]);
         return 2;
     }
@@ -377,6 +381,11 @@ int main(int argc, char **argv)
         params.custom_power = 1;
         file_arg += 5;
     }
+    int weighted_wait_only = 0;
+    if (argc > file_arg && strcmp(argv[file_arg], "--weighted-wait-only") == 0) {
+        weighted_wait_only = 1;
+        file_arg++;
+    }
     if (argc > file_arg + 2) {
         return 2;
     }
@@ -427,7 +436,7 @@ int main(int argc, char **argv)
     }
 #endif
     if (rc == SCHED_OK) {
-        rc = run_grid(cfg, argv[1], argv[2], weights, &experiment);
+        rc = run_grid(cfg, argv[1], argv[2], weights, &experiment, weighted_wait_only);
     } else {
         (void)fprintf(stderr, "Could not initialize EMA/bias for workload: rc=%d\n", rc);
     }

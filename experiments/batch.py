@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
     parser.add_argument("--seed-map", type=Path, help="CSV with dag_id,seed rows; one seed per DAG")
     parser.add_argument("--no-viewer", action="store_true", help="skip the embedded viewer")
+    parser.add_argument("--weighted-wait-only", action="store_true", help="run only weighted wait")
     parser.add_argument("--sigmas", type=float, nargs="+", default=[0.0, 0.3, 0.8])
     parser.add_argument("--p-cores", type=int, nargs="+", default=[1], help="leading P columns; remaining columns are E")
     parser.add_argument("--e-cores", type=int, help="explicit E-core count for .dag inputs")
@@ -115,7 +116,7 @@ def main():
                 "p_cores": args.p_cores, "e_cores": args.e_cores, "weights": weights,
                 "comm_latency": latency, "comm_bandwidth": bandwidth, "graph_deadline": graph_deadline,
                 "deadline_k": args.deadline_k, "power": args.power,
-                "seed_map": seed_map, "ccr": args.ccr,
+                "seed_map": seed_map, "ccr": args.ccr, "weighted_wait_only": args.weighted_wait_only,
                 "ema_lambdas": ema_lambdas, "bias_amplitudes": args.bias_amplitudes,
                 "bias_model": "uniform by task type and P/E core type, seeded independently of noise"}
     try:
@@ -146,9 +147,13 @@ def main():
                     command.extend(("--deadline-k", str(args.deadline_k)))
                 if args.power is not None:
                     command.extend(("--power", *map(str, args.power)))
+                if args.weighted_wait_only:
+                    command.append("--weighted-wait-only")
                 command.append(str(graphs[label]))
                 if args.e_cores is not None:
                     command.append(str(args.e_cores))
+            elif args.weighted_wait_only:
+                command.append("--weighted-wait-only")
             subprocess.run(command, cwd=output, check=True)
         counts = report(output, output, viewer=not args.no_viewer)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
